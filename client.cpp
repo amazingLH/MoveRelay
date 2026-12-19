@@ -1,4 +1,5 @@
 #include "planner.h"
+#include "theme.h"
 #include <QtNetwork>
 #include <QtWidgets>
 static QString uuid() {
@@ -14,8 +15,9 @@ class Window : public QWidget {
       QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
   QString binary = QCoreApplication::applicationDirPath() + "/relayd";
   QSettings settings{"MoveRelay", "Profiles"};
-  QTabWidget tabs;
-  QComboBox profile, day, source, dest, slot;
+  QStackedWidget tabs;
+  QPushButton *submit = nullptr;
+  ui::Select profile, day, source, dest, slot;
   QCheckBox need{"希望有人帮搬"};
   QLabel status, tip;
   QVector<QLabel *> cards;
@@ -83,8 +85,20 @@ class Window : public QWidget {
       if ((open && !j["mine"].toBool()) || j["helping"].toBool())
         add(1);
     }
+    for (int k = 0; k < lists.size(); k++)
+      if (!lists[k]->count()) {
+        auto empty =
+            new QListWidgetItem(k ? "当天暂无可参与的助搬请求"
+                                  : "当天暂无预约，前往用车时刻表选择时段",
+                                lists[k]);
+        empty->setFlags(Qt::NoItemFlags);
+      }
     for (int i = 0; i < 20; i++) {
       auto time = new QTableWidgetItem(timeAt(i) + " – " + timeAt(i + 1));
+      time->setTextAlignment(Qt::AlignCenter);
+      bool selected = i == slot.currentIndex();
+      time->setBackground(QColor(selected ? "#295ed7" : "#f7f9fc"));
+      time->setForeground(QColor(selected ? "#ffffff" : "#415672"));
       board.setItem(i, 0, time);
       for (int c = 0; c < 3; c++) {
         auto j = grid[i][c];
@@ -92,16 +106,21 @@ class Window : public QWidget {
                       grid[i - 1][c]["to"] == j["from"];
         if (linked)
           relay++;
-        QString t = j.empty() ? "＋   可约"
+        bool past = QDateTime(QDate::fromString(date, Qt::ISODate),
+                              QTime(8, 0).addSecs(i * 1800)) <=
+                    QDateTime::currentDateTime();
+        QString t = j.empty() ? (past ? "已过期" : "＋   可约")
                               : places()[j["from"].toInt()] + " → " +
                                     places()[j["to"].toInt()] +
                                     (linked ? "  · 接力"
                                             : "  · " + j["state"].toString());
         auto it = new QTableWidgetItem(t);
         it->setTextAlignment(Qt::AlignCenter);
-        it->setBackground(QColor(j.empty() ? "#f3f7fb"
-                                 : linked  ? "#cff4e4"
-                                           : "#e3ebff"));
+        it->setBackground(QColor(j.empty() ? (selected ? "#edf3ff"
+                                              : i % 2  ? "#fafcfe"
+                                                       : "#ffffff")
+                                 : linked  ? "#dcf6eb"
+                                           : "#eaf0ff"));
         it->setForeground(QColor(j.empty() ? "#70859a"
                                  : linked  ? "#00694e"
                                            : "#294baf"));
@@ -134,6 +153,16 @@ class Window : public QWidget {
         }
       }
     }
+    bool valid = source.currentIndex() != dest.currentIndex() &&
+                 QDateTime(QDate::fromString(date, Qt::ISODate),
+                           QTime(8, 0).addSecs(1800 * slot.currentIndex())) >
+                     QDateTime::currentDateTime();
+    submit->setEnabled(valid);
+    submit->setText(c < 0 ? "加入候补" : "提交预约");
+    if (!valid && source.currentIndex() != dest.currentIndex())
+      msg = "该时段已过，请选择其他时段";
+    tip.setStyleSheet(valid && c > 0 ? "color:#12785e;font-size:13px"
+                                     : "color:#ab5517;font-size:13px");
     tip.setText(msg);
     auto stats = plan::solve(jobs, date);
     QString html = QString("<h2>有多少趟可以原地交车？</h2><p>当日 %1 "
@@ -208,6 +237,12 @@ class Window : public QWidget {
           auto last = jobs.last().toObject();
           switch (stage++) {
           case 0:
+            for (int k = 5; k >= 0; --k) {
+              findChild<QButtonGroup *>("navigation")->button(k)->click();
+              if (tabs.currentIndex() != k)
+                return QCoreApplication::exit(9);
+            }
+            layout()->activate();
             if (jobs.size() != 9 || !grab().save("preview.png"))
               return QCoreApplication::exit(2);
             send(request());
@@ -250,24 +285,32 @@ class Window : public QWidget {
 public:
   Window(bool sandboxed, bool capture) : demo(sandboxed), shot(capture) {
     setWindowTitle("MoveRelay  /  搬搭子");
-    resize(1160, 810);
-    setStyleSheet(
-        "QWidget{font:14px 'Microsoft YaHei';color:#233c57;background:#f5f7fb} "
-        "QComboBox,QPushButton{background:white;padding:8px 12px;border:1px "
-        "solid #d8e2ee;border-radius:6px} "
-        "QPushButton:hover{background:#dfeaff} "
-        "QPushButton#primary{background:#244ed9;color:white} "
-        "QTabBar::tab{padding:13px 24px;color:#586b84} "
-        "QTabBar::tab:selected{color:#244ed9;border-bottom:3px solid #244ed9} "
-        "QTabWidget::pane{border:0} "
-        "QTableWidget,QListWidget{border:0;background:white;alternate-"
-        "background-color:#f1f6fb} "
-        "QHeaderView::section{background:#193450;color:white;border:0;padding:"
-        "10px} QListWidget::item{padding:15px} "
-        "QListWidget::item:selected{background:#244ed9;color:white}");
-    auto layout = new QVBoxLayout(this);
-    layout->setContentsMargins(28, 18, 28, 20);
-    layout->setSpacing(12);
+    resize(1180, 800);
+    setObjectName("app");
+    setStyleSheet(ui::theme);
+    auto base = new QHBoxLayout(this);
+    base->setContentsMargins(0, 0, 0, 0);
+    base->setSpacing(0);
+    auto side = new QFrame;
+    side->setObjectName("side");
+    side->setFixedWidth(205);
+    base->addWidget(side);
+    auto nav = new QVBoxLayout(side);
+    nav->setContentsMargins(14, 28, 14, 24);
+    nav->setSpacing(7);
+    auto brand = new QLabel("  <b>MoveRelay</b>");
+    brand->setObjectName("brand");
+    nav->addWidget(brand);
+    auto subline = new QLabel("   搬搭子  ·  校园搬运互助");
+    subline->setObjectName("muted");
+    nav->addWidget(subline);
+    nav->addSpacing(28);
+    auto group = new QButtonGroup(this);
+    group->setObjectName("navigation");
+    auto layout = new QVBoxLayout;
+    base->addLayout(layout, 1);
+    layout->setContentsMargins(24, 20, 24, 18);
+    layout->setSpacing(16);
     auto row = [](QVBoxLayout *l) {
       auto b = new QHBoxLayout;
       l->addLayout(b);
@@ -280,9 +323,13 @@ public:
       return p;
     };
     auto top = row(layout);
-    top->addWidget(
-        new QLabel("<b style='font-size:25px;color:#214ac7'>MoveRelay</b>　 "
-                   "搬搭子  /  校园搬运互助"));
+    auto heading = new QLabel;
+    heading->setObjectName("pageTitle");
+    heading->setMinimumWidth(138);
+    top->addWidget(heading);
+    top->addSpacing(12);
+    top->addWidget(&day);
+    status.setStyleSheet("color:#48708b;font-size:13px");
     top->addStretch();
     top->addWidget(&status);
     profile.addItems({"小林", "阿禾", "小舟", "小满", "阿青"});
@@ -302,40 +349,87 @@ public:
                   d.toString(Qt::ISODate));
     }
     day.setCurrentIndex(1);
-    header->addWidget(&day);
     for (int i = 0; i < 4; i++) {
+      auto panel = new QFrame;
+      panel->setObjectName("panel");
+      auto line = new QHBoxLayout(panel);
+      line->setContentsMargins(16, 12, 14, 12);
       auto l = new QLabel;
-      l->setStyleSheet(
-          "background:white;padding:10px 18px;border-radius:8px;color:#58718e");
-      header->addWidget(l, 1);
+      l->setStyleSheet("color:#61748e;font-size:13px");
       cards << l;
+      line->addWidget(l, 1);
+      auto icon = new QLabel;
+      icon->setPixmap(ui::symbol(
+          QVector<int>{6, 7, 2, 3}[i],
+          QColor(QStringList{"#295cd5", "#068068", "#7852cf", "#b76518"}[i]),
+          23));
+      icon->setStyleSheet(
+          "background:" +
+          QStringList{"#eaf0ff", "#dff8ee", "#f1ebff", "#fff1de"}[i] +
+          ";border-radius:12px");
+      icon->setFixedSize(42, 42);
+      icon->setAlignment(Qt::AlignCenter);
+      line->addWidget(icon);
+      header->addWidget(panel, 1);
     }
     layout->addWidget(&tabs, 1);
-    auto page = [this](QString name) {
+    auto page = [=](QString name) {
       auto w = new QWidget;
-      tabs.addTab(w, name);
+      int id = tabs.addWidget(w);
+      auto button = new QPushButton("   " + name);
+      button->setObjectName("nav");
+      button->setCheckable(true);
+      button->setIcon(ui::symbol(id, Qt::white));
+      button->setIconSize(QSize(20, 20));
+      button->setCursor(Qt::PointingHandCursor);
+      group->addButton(button, id);
+      nav->addWidget(button);
+      connect(button, &QPushButton::clicked, this, [=] {
+        tabs.setCurrentIndex(id);
+        heading->setText(name);
+      });
+      if (!id)
+        button->click();
       auto l = new QVBoxLayout(w);
-      l->setSpacing(10);
+      l->setContentsMargins(0, 0, 0, 0);
+      l->setSpacing(12);
       return l;
     };
     auto home = page("用车时刻表");
-    auto form = row(home);
+    auto booking = new QFrame;
+    booking->setObjectName("panel");
+    home->addWidget(booking);
+    auto inside = new QVBoxLayout(booking);
+    inside->setContentsMargins(16, 12, 16, 10);
+    auto form = row(inside);
+    form->setSpacing(12);
+    auto field = [&](QComboBox *combo, QString title) {
+      auto column = new QVBoxLayout;
+      auto caption = new QLabel(title);
+      caption->setStyleSheet("color:#60738a;font-size:13px");
+      column->addWidget(caption);
+      column->addWidget(combo);
+      form->addLayout(column, 1);
+    };
     source.addItems(places());
     dest.addItems(places());
     dest.setCurrentIndex(1);
     for (int i = 0; i < 20; i++)
       slot.addItem(timeAt(i) + " – " + timeAt(i + 1));
     slot.setCurrentIndex(2);
-    form->addWidget(&source, 1);
-    form->addWidget(new QLabel(" → "));
-    form->addWidget(&dest, 1);
-    form->addWidget(&slot, 1);
-    form->addWidget(&need);
-    btn(form, "提交预约", [this] {
+    field(&source, "出发地");
+    field(&dest, "目的地");
+    field(&slot, "用车时段");
+    form->addSpacing(8);
+    form->addWidget(&need, 0, Qt::AlignBottom);
+    need.setMinimumHeight(39);
+    submit = btn(form, "提交预约", [this] {
       if (ready)
         send(request());
-    })->setObjectName("primary");
-    home->addWidget(&tip);
+    });
+    submit->setObjectName("primary");
+    form->setAlignment(submit, Qt::AlignBottom);
+    inside->addWidget(&tip);
     tip.setStyleSheet("color:#2356b7;padding:3px");
     board.setColumnCount(4);
     board.setRowCount(20);
@@ -360,12 +454,14 @@ public:
                                 : "选中订单后操作。演示允许提前取还车，同一辆车"
                                   "不能被两人同时取走。取消后自动递补。"));
       auto list = new QListWidget;
+      list->setWordWrap(true);
       lists << list;
       l->addWidget(list);
       auto actions = row(l);
       auto action = [=](QString title, QString op) {
         btn(actions, title, [=] {
-          if (list->currentItem())
+          if (list->currentItem() &&
+              list->currentItem()->data(Qt::UserRole).isValid())
             send({{"op", op},
                   {"id", list->currentItem()->data(Qt::UserRole).toInt()}});
           else
@@ -399,6 +495,10 @@ public:
     });
     page("调度复盘")->addWidget(&review);
     auto guide = page("使用指南");
+    nav->addStretch();
+    auto foot = new QLabel("   08:00  –  18:00     /     每天");
+    foot->setObjectName("muted");
+    nav->addWidget(foot);
     auto info = new QTextBrowser;
     guide->addWidget(info);
     info->setHtml(
@@ -474,7 +574,9 @@ public:
   }
 };
 int main(int argc, char **argv) {
+  QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
   QApplication app(argc, argv);
+  app.setStyle("Fusion");
   bool shot = app.arguments().contains("--shot");
   Window w(shot || app.arguments().contains("--demo"), shot);
   if (shot)
