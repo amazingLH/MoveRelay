@@ -31,6 +31,28 @@ public:
     }
     view()->setMinimumWidth(qMax(width(), view()->sizeHintForColumn(0) + 34));
     QComboBox::showPopup();
+    if (!popup || popup == window() || !popup->isVisible() || !count())
+      return;
+
+    // Measure the styled rows after Qt lays them out. The native popup may
+    // reserve additional menu padding even when the list has no margins.
+    auto *list = view();
+    list->doItemsLayout();
+    int rowsHeight = 0;
+    for (int i = 0; i < qMin(count(), maxVisibleItems()); ++i) {
+      const auto item = model()->index(i, modelColumn(), rootModelIndex());
+      rowsHeight += list->visualRect(item).height();
+    }
+    const int height = rowsHeight + popup->height() - list->viewport()->height();
+    if (rowsHeight > 0 && height < popup->height()) {
+      QRect bounds = popup->geometry();
+      if (bounds.bottom() < mapToGlobal(QPoint(0, 0)).y())
+        bounds.setTop(bounds.bottom() - height + 1);
+      else
+        bounds.setHeight(height);
+      popup->setGeometry(bounds);
+      list->scrollTo(list->currentIndex());
+    }
   }
 
 protected:
@@ -167,7 +189,7 @@ inline const char *theme = R"(
  QFrame#side QPushButton#secondary:hover{background:#25436b}
  QAbstractButton,QComboBox{min-height:21px}
  QComboBox,QPushButton{background:white;padding:8px 12px;border:1px solid #cfdaeb;border-radius:8px}
- QComboBox{padding:8px 12px 8px 10px;min-width:48px}
+ QComboBox{combobox-popup:0;padding:8px 12px 8px 10px;min-width:48px}
  QComboBox:on{border-color:#3765dc;background:#edf4ff}
  QComboBox::item{border:none;outline:none}
  QTableWidget{border:0;border-radius:0;outline:0}
