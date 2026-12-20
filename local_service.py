@@ -3,7 +3,6 @@ import datetime
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess as sp
 import sys
@@ -27,20 +26,20 @@ def run(*args, cwd=base, timeout=300):
 
 def backend():
     if "--ide" not in sys.argv:
-        return Path(sys.argv[sys.argv.index("--backend") + 1]) if "--backend" in sys.argv else base / "relayd_mysql.exe"
+        return Path(sys.argv[sys.argv.index("--backend") + 1]) if "--backend" in sys.argv else base / "relayd_pg.exe"
+    run(sys.executable, str(stack / "pgclient.py"))
     work = base / "build/ide-full"
     if not (work / "CMakeCache.txt").exists():
         prefix = sp.check_output(["qmake", "-query", "QT_INSTALL_PREFIX"]).decode().strip()
         configure = ["cmake", "-S", str(base), "-B", str(work), "-G", "Visual Studio 16 2019",
-                     "-A", "x64", "-T", "v141", "-DCMAKE_PREFIX_PATH=" + prefix,
-                     "-DMOVERELAY_MYSQL_ROOT=" + str(Path(shutil.which("mysql")).resolve().parents[1])]
+                     "-A", "x64", "-T", "v141", "-DCMAKE_PREFIX_PATH=" + prefix]
         for name in ("argon2", "hiredis"):
             src = base / ("build/_deps/" + name + "-src")
             if src.exists():
                 configure.append("-DFETCHCONTENT_SOURCE_DIR_" + name.upper() + "=" + str(src))
         run(*configure)
-    run("cmake", "--build", str(work), "--config", "Release", "--target", "relayd_mysql", "--parallel", "4")
-    return work / "Release/relayd_mysql.exe"
+    run("cmake", "--build", str(work), "--config", "Release", "--target", "relayd_pg", "--parallel", "4")
+    return work / "Release/relayd_pg.exe"
 
 
 def ports():
@@ -68,7 +67,7 @@ def supervise():
     pairs = dict(line.split("=", 1) for line in (stack / ".env").read_text().splitlines()
                  if line.startswith("MR_") and "=" in line)
     try:
-        with socket.create_connection(("127.0.0.1", 18764), 1):
+        with socket.create_connection(("127.0.0.1", 18766), 1):
             pass
     except OSError:
         run("docker", "compose", "up", "-d", "--no-build", "--wait", cwd=stack, timeout=120)
@@ -81,7 +80,7 @@ def supervise():
     http, ws, tcp = ports()
     env = os.environ.copy()
     env.pop("MOVERELAY_TEST_CLOCK", None)
-    env.update(MOVERELAY_DB_HOST="127.0.0.1", MOVERELAY_DB_PORT="18764",
+    env.update(MOVERELAY_DB_HOST="127.0.0.1", MOVERELAY_DB_PORT="18766",
                MOVERELAY_DB_NAME="moverelay_dev", MOVERELAY_DB_USER="mr_local",
                MOVERELAY_DB_PASSWORD=pairs["MR_DB_PASSWORD"],
                MOVERELAY_REDIS_HOST="127.0.0.1", MOVERELAY_REDIS_PORT="18765",

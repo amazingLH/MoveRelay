@@ -1,8 +1,3 @@
 $ErrorActionPreference = 'Stop'
-$root = Resolve-Path (Join-Path $PSScriptRoot '..')
-Push-Location $root
-try {
-  docker compose --project-name moverelay_dev down
-} finally {
-  Pop-Location
-}
+docker compose -f (Join-Path $PSScriptRoot '../TRAE_Agent_BG/compose.yaml') stop
+exit $LASTEXITCODE

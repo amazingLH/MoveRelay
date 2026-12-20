@@ -1,14 +1,14 @@
 #include "repository/BookingRepository.h"
 #ifdef MOVERELAY_WITH_AUTH
-#include "infrastructure/PasswordHasher.h"
 #include "domain/registration.h"
+#include "infrastructure/PasswordHasher.h"
 #endif
 #include <utility>
 
 namespace repository {
 namespace {
-using infrastructure::MySqlResult;
-using infrastructure::MySqlTransaction;
+using infrastructure::PgResult;
+using infrastructure::PgTransaction;
 #ifdef MOVERELAY_WITH_AUTH
 using infrastructure::PasswordHasher;
 #endif
@@ -19,9 +19,10 @@ QByteArray compact(const O &value) {
 BookingResult failure(int status, const QString &message) {
   return {false, status, message, {}};
 }
-BookingResult databaseFailure(const MySqlResult &result) {
+BookingResult databaseFailure(const PgResult &result) {
   return failure(
-      503, QString("MySQL %1: %2").arg(result.errorCode).arg(result.error));
+      503,
+      QString("PostgreSQL %1: %2").arg(result.errorCode).arg(result.error));
 }
 QString stateName(const QString &state) {
   static const QHash<QString, QString> names{
@@ -30,14 +31,14 @@ QString stateName(const QString &state) {
       {"expired", "过期"}};
   return names.value(state, state);
 }
-MySqlResult loadJobs(infrastructure::MySqlConnection &connection,
-                     const QString &date, A *jobs) {
+PgResult loadJobs(infrastructure::PgConnection &connection, const QString &date,
+                  A *jobs) {
   const auto stored = connection.execute(
       "SELECT "
-      "id,cart_id,from_station_id,to_station_id,slot,duration_slots,state "
-      "FROM orders WHERE service_day=? AND state IN "
-      "('booked','confirming','picked_up','completed') "
-      "ORDER BY cart_id,slot,id FOR UPDATE",
+      "id,cart_id,from_station_id,to_station_id,slot,duration_slots,state FROM "
+      "orders WHERE service_day=? AND state IN "
+      "('booked','confirming','picked_up','completed') ORDER BY "
+      "cart_id,slot,id FOR UPDATE",
       {date});
   if (!stored.ok)
     return stored;
@@ -53,19 +54,18 @@ MySqlResult loadJobs(infrastructure::MySqlConnection &connection,
   }
   return stored;
 }
-MySqlResult promoteWaiting(infrastructure::MySqlConnection &connection,
-                           const QString &date, int releasedStart,
-                           int releasedEnd, const QVector<int> &availableCarts,
-                           A *promoted) {
+PgResult promoteWaiting(infrastructure::PgConnection &connection,
+                        const QString &date, int releasedStart, int releasedEnd,
+                        const QVector<int> &availableCarts, A *promoted) {
   const auto candidates = connection.execute(
-      "SELECT w.order_id,w.user_id,w.slot,w.duration_slots,"
-      "o.from_station_id,o.to_station_id,o.revision,o.confirm_required,w."
-      "alternative_slots FROM waitlist w "
-      "JOIN orders o ON o.id=w.order_id WHERE w.service_day=? AND "
-      "w.status='waiting' "
-      "AND o.pickup_deadline>UTC_TIMESTAMP() AND ((w.slot<? AND "
-      "w.slot+w.duration_slots>?) OR JSON_LENGTH(w.alternative_slots)>0) ORDER "
-      "BY w.sequence FOR UPDATE",
+      "SELECT "
+      "w.order_id,w.user_id,w.slot,w.duration_slots,o.from_station_id,o.to_"
+      "station_id,o.revision,o.confirm_required,w.alternative_slots FROM "
+      "waitlist w JOIN orders o ON o.id=w.order_id WHERE w.service_day=? AND "
+      "w.status='waiting' AND o.pickup_deadline>LOCALTIMESTAMP AND ((w.slot<? "
+      "AND w.slot+w.duration_slots>?) OR "
+      "jsonb_array_length(w.alternative_slots)>0) ORDER BY w.sequence FOR "
+      "UPDATE",
       {date, releasedEnd, releasedStart});
   if (!candidates.ok)
     return candidates;
@@ -77,8 +77,8 @@ MySqlResult promoteWaiting(infrastructure::MySqlConnection &connection,
     const auto candidateId = candidate[0].toULongLong();
     const auto candidateUser = candidate[1].toULongLong();
     const auto conflict = connection.execute(
-        "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? "
-        "AND slot>=? AND slot<? AND order_id<>? LIMIT 1 FOR UPDATE",
+        "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? AND "
+        "slot>=? AND slot<? AND order_id<>? LIMIT 1 FOR UPDATE",
         {QVariant(candidateUser), date, candidate[2].toInt(),
          candidate[2].toInt() + candidate[3].toInt(), QVariant(candidateId)});
     if (!conflict.ok)
@@ -140,16 +140,15 @@ MySqlResult promoteWaiting(infrastructure::MySqlConnection &connection,
       continue;
     }
     const auto assign = connection.execute(
-        "UPDATE orders SET "
-        "state=IF(confirm_required,'confirming','booked'),slot=?,pickup_"
-        "deadline=TIMESTAMP(service_day)+INTERVAL (slot*30+15) "
-        "MINUTE,cart_id=?,revision=revision+1 "
+        "UPDATE orders SET state=CASE WHEN confirm_required=1 THEN "
+        "'confirming' ELSE 'booked' END,slot=?,pickup_deadline=service_day + "
+        "(?::int*30+15)*interval '1 minute',cart_id=?,revision=revision+1 "
         "WHERE id=? AND revision=? AND state='waitlisted'",
-        {start, cart, QVariant(candidateId), candidate[6].toInt()});
+        {start, start, cart, QVariant(candidateId), candidate[6].toInt()});
     if (!assign.ok)
       return assign;
     if (assign.affectedRows != 1) {
-      MySqlResult error;
+      PgResult error;
       error.errorCode = 409;
       error.error = "候补订单已被其他请求修改";
       return error;
@@ -163,12 +162,12 @@ MySqlResult promoteWaiting(infrastructure::MySqlConnection &connection,
         return occupied;
     }
     const auto waiting = connection.execute(
-        "UPDATE waitlist SET "
-        "status=IF(?,'confirming','promoted'),confirm_deadline=IF(?,LEAST(UTC_"
-        "TIMESTAMP()+INTERVAL 5 MINUTE,TIMESTAMP(service_day)+INTERVAL "
-        "(?*30+15) "
-        "MINUTE),NULL),resolved_at=IF(?,NULL,UTC_TIMESTAMP()),skip_reason=NULL "
-        "WHERE order_id=?",
+        "UPDATE waitlist SET status=CASE WHEN ?::boolean THEN 'confirming' "
+        "ELSE 'promoted' END,confirm_deadline=CASE WHEN ?::boolean THEN "
+        "LEAST(LOCALTIMESTAMP+interval '5 "
+        "minutes',service_day+(?::int*30+15)*interval '1 minute') "
+        "END,resolved_at=CASE WHEN NOT ?::boolean THEN LOCALTIMESTAMP "
+        "END,skip_reason=NULL WHERE order_id=?",
         {confirm, confirm, start, confirm, QVariant(candidateId)});
     if (!waiting.ok)
       return waiting;
@@ -193,7 +192,7 @@ MySqlResult promoteWaiting(infrastructure::MySqlConnection &connection,
     if (!event.ok)
       return event;
   }
-  MySqlResult result;
+  PgResult result;
   result.ok = true;
   return result;
 }
@@ -236,11 +235,10 @@ O OrderMutation::json() const {
           {"revision", extras["revision"]}};
 }
 
-MySqlBookingRepository::MySqlBookingRepository(
-    infrastructure::MySqlConfig config)
+PgBookingRepository::PgBookingRepository(infrastructure::PgConfig config)
     : connection_(std::move(config)) {}
 
-bool MySqlBookingRepository::open() {
+bool PgBookingRepository::open() {
   if (!connection_.open()) {
     error_ = connection_.lastError();
     return false;
@@ -249,11 +247,11 @@ bool MySqlBookingRepository::open() {
   return true;
 }
 
-QString MySqlBookingRepository::lastError() const {
+QString PgBookingRepository::lastError() const {
   return error_.isEmpty() ? connection_.lastError() : error_;
 }
 
-BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
+BookingResult PgBookingRepository::authenticate(const AuthRequest &request) {
 #ifndef MOVERELAY_WITH_AUTH
   Q_UNUSED(request)
   return failure(503, "认证支持未编译");
@@ -281,22 +279,24 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
     const auto hash = PasswordHasher::hash(request.password);
     if (hash.isEmpty())
       return failure(500, "无法生成密码哈希");
-    MySqlTransaction transaction(connection_);
+    PgTransaction transaction(connection_);
     if (!transaction.begin())
       return failure(503, transaction.lastError());
     const auto existing = connection_.execute(
-        "SELECT id FROM users WHERE login_name=? FOR UPDATE", {login});
+        "SELECT id FROM users WHERE lower(login_name)=lower(?) FOR UPDATE",
+        {login});
     if (!existing.ok)
       return databaseFailure(existing);
     if (!existing.rows.isEmpty())
       return failure(409, "该账号已注册，请直接登录");
     const auto inserted = connection_.execute(
         "INSERT INTO users(login_name,display_name,password_hash) "
-        "VALUES(?,?,?)",
+        "VALUES(?,?,?) RETURNING id",
         {login, display, hash});
     if (!inserted.ok)
-      return inserted.errorCode == 1062 ? failure(409, "该账号已注册，请直接登录")
-                                        : databaseFailure(inserted);
+      return inserted.errorCode == 23505
+                 ? failure(409, "该账号已注册，请直接登录")
+                 : databaseFailure(inserted);
     const auto userId = inserted.insertId;
     const auto role = connection_.execute(
         "INSERT INTO user_roles(user_id,role_code) VALUES(?,?)",
@@ -321,10 +321,10 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
   if (request.operation == "login") {
     if (login.isEmpty() || !PasswordHasher::acceptable(request.password))
       return failure(401, "账号或密码错误");
-    const auto user =
-        connection_.execute("SELECT id,display_name,password_hash FROM users "
-                            "WHERE login_name=? AND status='active'",
-                            {login});
+    const auto user = connection_.execute(
+        "SELECT id,display_name,password_hash FROM users WHERE "
+        "lower(login_name)=lower(?) AND status='active'",
+        {login});
     if (!user.ok)
       return databaseFailure(user);
     if (user.rows.isEmpty() ||
@@ -336,13 +336,13 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
     const auto tokenHash =
         QCryptographicHash::hash(token.toUtf8(), QCryptographicHash::Sha256)
             .toHex();
-    MySqlTransaction transaction(connection_);
+    PgTransaction transaction(connection_);
     if (!transaction.begin())
       return failure(503, transaction.lastError());
     const auto sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto session = connection_.execute(
         "INSERT INTO sessions(id,user_id,token_hash,expires_at) "
-        "VALUES(?,?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 12 HOUR))",
+        "VALUES(?,?,?,LOCALTIMESTAMP + INTERVAL '12 hours')",
         {sessionId, QVariant(userId), QString::fromLatin1(tokenHash)});
     if (!session.ok)
       return databaseFailure(session);
@@ -382,11 +382,11 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
     const auto tokenHash = QCryptographicHash::hash(request.token.toUtf8(),
                                                     QCryptographicHash::Sha256)
                                .toHex();
-    MySqlTransaction transaction(connection_);
+    PgTransaction transaction(connection_);
     if (!transaction.begin())
       return failure(503, transaction.lastError());
     const auto revoked =
-        connection_.execute("UPDATE sessions SET revoked_at=UTC_TIMESTAMP(6) "
+        connection_.execute("UPDATE sessions SET revoked_at=LOCALTIMESTAMP "
                             "WHERE token_hash=? AND revoked_at IS NULL",
                             {QString::fromLatin1(tokenHash)});
     if (!revoked.ok)
@@ -400,8 +400,8 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
       const auto userId = owner.rows.first().first().toULongLong();
       const auto audit = connection_.execute(
           "INSERT INTO "
-          "audit_log(actor_user_id,action,resource_type,resource_id) "
-          "VALUES(?, 'session.logout', 'session', ?)",
+          "audit_log(actor_user_id,action,resource_type,resource_id) VALUES(?, "
+          "'session.logout', 'session', ?)",
           {QVariant(userId),
            QUuid::createUuid().toString(QUuid::WithoutBraces)});
       if (!audit.ok)
@@ -415,7 +415,7 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
 #endif
 }
 
-BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
+BookingResult PgBookingRepository::book(const BookingRequest &request) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   if (!request.userId || request.idempotencyKey.isEmpty() ||
@@ -426,7 +426,7 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
   const auto payloadHash =
       QCryptographicHash::hash(compact(payload), QCryptographicHash::Sha256)
           .toHex();
-  MySqlTransaction transaction(connection_);
+  PgTransaction transaction(connection_);
   if (!transaction.begin())
     return failure(503, transaction.lastError());
 
@@ -449,8 +449,8 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
     return failure(404, "用户不存在或已停用");
 
   const auto previous = connection_.execute(
-      "SELECT payload_hash,response,status_code FROM idempotency "
-      "WHERE actor_user_id=? AND idempotency_key=? FOR UPDATE",
+      "SELECT payload_hash,response,status_code FROM idempotency WHERE "
+      "actor_user_id=? AND idempotency_key=? FOR UPDATE",
       {request.userId, request.idempotencyKey});
   if (!previous.ok)
     return databaseFailure(previous);
@@ -465,7 +465,8 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
     return {true, row[2].toInt(), {}, response};
   }
 
-  const auto nowResult = connection_.execute("SELECT CURRENT_TIMESTAMP(6)");
+  const auto nowResult = connection_.execute(
+      "SELECT to_char(LOCALTIMESTAMP,'YYYY-MM-DD HH24:MI:SS.MS')");
   if (!nowResult.ok || nowResult.rows.size() != 1)
     return databaseFailure(nowResult);
   bool timeOk = false;
@@ -477,8 +478,8 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
     return failure(400, validation);
 
   const auto conflict = connection_.execute(
-      "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? "
-      "AND slot>=? AND slot<? LIMIT 1 FOR UPDATE",
+      "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? AND "
+      "slot>=? AND slot<? LIMIT 1 FOR UPDATE",
       {request.userId, request.date, request.slot,
        request.slot + request.durationSlots});
   if (!conflict.ok)
@@ -495,13 +496,14 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
   const QString state = booked ? "booked" : "waitlisted";
   const auto inserted = connection_.execute(
       "INSERT INTO "
-      "orders(user_id,cart_id,from_station_id,to_station_id,service_day,"
-      "slot,duration_slots,state,need_helper) VALUES(?,?,?,?,?,?,?,?,?)",
+      "orders(user_id,cart_id,from_station_id,to_station_id,service_day,slot,"
+      "duration_slots,state,need_helper) VALUES(?,?,?,?,?,?,?,?,?) RETURNING "
+      "id",
       {request.userId, booked ? QVariant(cart) : QVariant(), request.from + 1,
        request.to + 1, request.date, request.slot, request.durationSlots, state,
        request.needHelper});
   if (!inserted.ok)
-    return inserted.errorCode == 1062
+    return inserted.errorCode == 23505
                ? failure(409, "目标时段刚刚被其他请求占用")
                : databaseFailure(inserted);
   const auto orderId = inserted.insertId;
@@ -509,9 +511,8 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
   if (count < 1 || count > 8 || request.extras["note"].toString().size() > 160)
     return failure(400, "检查人数与备注");
   auto meta = connection_.execute(
-      "UPDATE orders SET pickup_deadline=TIMESTAMP(service_day)+INTERVAL "
-      "(slot*30+15) MINUTE, helper_limit=?,meeting_note=?,confirm_required=? "
-      "WHERE id=?",
+      "UPDATE orders SET pickup_deadline=service_day + (slot*30+15)*interval "
+      "'1 minute', helper_limit=?,meeting_note=?,confirm_required=? WHERE id=?",
       {count, request.extras["note"].toString(),
        request.extras["confirm"].toBool(), orderId});
   if (!meta.ok)
@@ -524,18 +525,18 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
           "VALUES(?,?,?,?)",
           {cart, request.date, request.slot + offset, QVariant(orderId)});
       if (!occupied.ok)
-        return occupied.errorCode == 1062
+        return occupied.errorCode == 23505
                    ? failure(409, "车辆占用冲突，预约已整体回滚")
                    : databaseFailure(occupied);
     }
-    const auto personal = connection_.execute(
-        "INSERT INTO "
-        "user_slots(user_id,service_day,slot,order_id,participation) "
-        "VALUES(?,?,?,?, 'owner')",
-        {request.userId, request.date, request.slot + offset,
-         QVariant(orderId)});
+    const auto personal =
+        connection_.execute("INSERT INTO "
+                            "user_slots(user_id,service_day,slot,order_id,"
+                            "participation) VALUES(?,?,?,?, 'owner')",
+                            {request.userId, request.date,
+                             request.slot + offset, QVariant(orderId)});
     if (!personal.ok)
-      return personal.errorCode == 1062
+      return personal.errorCode == 23505
                  ? failure(409, "个人时间占用冲突，预约已整体回滚")
                  : databaseFailure(personal);
   }
@@ -582,8 +583,7 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
   const auto audit = connection_.execute(
       "INSERT INTO "
       "audit_log(actor_user_id,action,resource_type,resource_id,request_id,"
-      "detail) "
-      "VALUES(?, 'order.create', 'order', ?, ?, ?)",
+      "detail) VALUES(?, 'order.create', 'order', ?, ?, ?)",
       {request.userId, QString::number(orderId), request.requestId,
        QString::fromUtf8(compact(response))});
   if (!audit.ok)
@@ -591,8 +591,7 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
   const auto idempotency = connection_.execute(
       "INSERT INTO "
       "idempotency(actor_user_id,idempotency_key,payload_hash,response,status_"
-      "code) "
-      "VALUES(?,?,?,?,201)",
+      "code) VALUES(?,?,?,?,201)",
       {request.userId, request.idempotencyKey, QString::fromLatin1(payloadHash),
        QString::fromUtf8(compact(response))});
   if (!idempotency.ok)
@@ -602,9 +601,8 @@ BookingResult MySqlBookingRepository::book(const BookingRequest &request) {
   return {true, 201, {}, response};
 }
 
-BookingResult
-MySqlBookingRepository::reschedule(quint64 orderId,
-                                   const BookingRequest &request) {
+BookingResult PgBookingRepository::reschedule(quint64 orderId,
+                                              const BookingRequest &request) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   if (!orderId || !request.userId || request.idempotencyKey.isEmpty() ||
@@ -616,7 +614,7 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   const auto payloadHash =
       QCryptographicHash::hash(compact(payload), QCryptographicHash::Sha256)
           .toHex();
-  MySqlTransaction transaction(connection_);
+  PgTransaction transaction(connection_);
   if (!transaction.begin())
     return failure(503, transaction.lastError());
   const auto carts = connection_.execute(
@@ -633,8 +631,8 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   if (user.rows.isEmpty())
     return failure(404, "用户不存在");
   const auto previous = connection_.execute(
-      "SELECT payload_hash,response,status_code FROM idempotency "
-      "WHERE actor_user_id=? AND idempotency_key=? FOR UPDATE",
+      "SELECT payload_hash,response,status_code FROM idempotency WHERE "
+      "actor_user_id=? AND idempotency_key=? FOR UPDATE",
       {request.userId, request.idempotencyKey});
   if (!previous.ok)
     return databaseFailure(previous);
@@ -648,11 +646,12 @@ MySqlBookingRepository::reschedule(quint64 orderId,
       return failure(500, "已保存的幂等结果无法读取");
     return {true, row[2].toInt(), {}, response};
   }
-  const auto current = connection_.execute(
-      "SELECT id,user_id,COALESCE(cart_id,0),from_station_id,to_station_id,"
-      "service_day,slot,duration_slots,state,revision FROM orders WHERE id=? "
-      "FOR UPDATE",
-      {QVariant(orderId)});
+  const auto current =
+      connection_.execute("SELECT "
+                          "id,user_id,COALESCE(cart_id,0),from_station_id,to_"
+                          "station_id,service_day,slot,duration_slots,state,"
+                          "revision FROM orders WHERE id=? FOR UPDATE",
+                          {QVariant(orderId)});
   if (!current.ok)
     return databaseFailure(current);
   if (current.rows.isEmpty())
@@ -663,7 +662,8 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   const auto oldState = original[8].toString();
   if (oldState != "booked" && oldState != "waitlisted")
     return failure(409, "当前订单状态不能改期");
-  const auto nowResult = connection_.execute("SELECT CURRENT_TIMESTAMP(6)");
+  const auto nowResult = connection_.execute(
+      "SELECT to_char(LOCALTIMESTAMP,'YYYY-MM-DD HH24:MI:SS.MS')");
   if (!nowResult.ok || nowResult.rows.size() != 1)
     return databaseFailure(nowResult);
   bool timeOk = false;
@@ -674,8 +674,8 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   if (!validation.isEmpty())
     return failure(400, validation + "，原预约未修改");
   const auto conflict = connection_.execute(
-      "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? "
-      "AND slot>=? AND slot<? AND order_id<>? LIMIT 1 FOR UPDATE",
+      "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? AND "
+      "slot>=? AND slot<? AND order_id<>? LIMIT 1 FOR UPDATE",
       {request.userId, request.date, request.slot,
        request.slot + request.durationSlots, QVariant(orderId)});
   if (!conflict.ok)
@@ -690,8 +690,8 @@ MySqlBookingRepository::reschedule(quint64 orderId,
     return databaseFailure(helpers);
   for (const auto &helper : helpers.rows) {
     const auto helperConflict = connection_.execute(
-        "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? "
-        "AND slot>=? AND slot<? AND order_id<>? LIMIT 1 FOR UPDATE",
+        "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? AND "
+        "slot>=? AND slot<? AND order_id<>? LIMIT 1 FOR UPDATE",
         {helper[0].toULongLong(), request.date, request.slot,
          request.slot + request.durationSlots, QVariant(orderId)});
     if (!helperConflict.ok)
@@ -711,10 +711,10 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   const int oldRevision = original[9].toInt();
   if (request.extras["revision"].toInt(oldRevision) != oldRevision)
     return failure(409, "请刷新订单");
-  auto refreshDeadline = connection_.execute(
-      "UPDATE orders SET pickup_deadline=TIMESTAMP(?)+INTERVAL (?*30+15) "
-      "MINUTE WHERE id=?",
-      {request.date, request.slot, orderId});
+  auto refreshDeadline =
+      connection_.execute("UPDATE orders SET pickup_deadline=?::date + "
+                          "(?::int*30+15)*interval '1 minute' WHERE id=?",
+                          {request.date, request.slot, orderId});
   if (!refreshDeadline.ok)
     return databaseFailure(refreshDeadline);
   if (oldState == "waitlisted") {
@@ -739,9 +739,9 @@ MySqlBookingRepository::reschedule(quint64 orderId,
     return databaseFailure(deletedPersonal);
   const auto updated = connection_.execute(
       "UPDATE orders SET "
-      "cart_id=?,from_station_id=?,to_station_id=?,service_day=?,"
-      "slot=?,duration_slots=?,state=?,revision=revision+1 "
-      "WHERE id=? AND revision=? AND state=?",
+      "cart_id=?,from_station_id=?,to_station_id=?,service_day=?,slot=?,"
+      "duration_slots=?,state=?,revision=revision+1 WHERE id=? AND revision=? "
+      "AND state=?",
       {booked ? QVariant(cart) : QVariant(), request.from + 1, request.to + 1,
        request.date, request.slot, request.durationSlots, newState,
        QVariant(orderId), oldRevision, oldState});
@@ -756,29 +756,29 @@ MySqlBookingRepository::reschedule(quint64 orderId,
           "VALUES(?,?,?,?)",
           {cart, request.date, request.slot + offset, QVariant(orderId)});
       if (!occupied.ok)
-        return occupied.errorCode == 1062
+        return occupied.errorCode == 23505
                    ? failure(409, "目标车辆占用冲突，改期已整体回滚")
                    : databaseFailure(occupied);
     }
-    const auto personal = connection_.execute(
-        "INSERT INTO "
-        "user_slots(user_id,service_day,slot,order_id,participation) "
-        "VALUES(?,?,?,?, 'owner')",
-        {request.userId, request.date, request.slot + offset,
-         QVariant(orderId)});
+    const auto personal =
+        connection_.execute("INSERT INTO "
+                            "user_slots(user_id,service_day,slot,order_id,"
+                            "participation) VALUES(?,?,?,?, 'owner')",
+                            {request.userId, request.date,
+                             request.slot + offset, QVariant(orderId)});
     if (!personal.ok)
-      return personal.errorCode == 1062
+      return personal.errorCode == 23505
                  ? failure(409, "个人时间冲突，改期已整体回滚")
                  : databaseFailure(personal);
     for (const auto &helper : helpers.rows) {
-      const auto assisted = connection_.execute(
-          "INSERT INTO "
-          "user_slots(user_id,service_day,slot,order_id,participation) "
-          "VALUES(?,?,?,?, 'helper')",
-          {helper[0].toULongLong(), request.date, request.slot + offset,
-           QVariant(orderId)});
+      const auto assisted =
+          connection_.execute("INSERT INTO "
+                              "user_slots(user_id,service_day,slot,order_id,"
+                              "participation) VALUES(?,?,?,?, 'helper')",
+                              {helper[0].toULongLong(), request.date,
+                               request.slot + offset, QVariant(orderId)});
       if (!assisted.ok)
-        return assisted.errorCode == 1062
+        return assisted.errorCode == 23505
                    ? failure(409, "助搬时间冲突，改期已整体回滚")
                    : databaseFailure(assisted);
     }
@@ -786,11 +786,11 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   if (oldState == "waitlisted") {
     const auto waiting = connection_.execute(
         booked ? "UPDATE waitlist SET "
-                 "status='promoted',resolved_at=UTC_TIMESTAMP(6),"
-                 "skip_reason=NULL WHERE order_id=?"
-               : "UPDATE waitlist SET service_day=?,slot=?,duration_slots=?,"
-                 "status='waiting',resolved_at=NULL,skip_reason=NULL WHERE "
-                 "order_id=?",
+                 "status='promoted',resolved_at=LOCALTIMESTAMP,skip_reason="
+                 "NULL WHERE order_id=?"
+               : "UPDATE waitlist SET "
+                 "service_day=?,slot=?,duration_slots=?,status='waiting',"
+                 "resolved_at=NULL,skip_reason=NULL WHERE order_id=?",
         booked ? QVariantList{QVariant(orderId)}
                : QVariantList{request.date, request.slot, request.durationSlots,
                               QVariant(orderId)});
@@ -841,8 +841,7 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   const auto audit = connection_.execute(
       "INSERT INTO "
       "audit_log(actor_user_id,action,resource_type,resource_id,request_id,"
-      "detail) "
-      "VALUES(?, 'order.reschedule', 'order', ?, ?, ?)",
+      "detail) VALUES(?, 'order.reschedule', 'order', ?, ?, ?)",
       {request.userId, QString::number(orderId), request.requestId,
        QString::fromUtf8(compact(response))});
   if (!audit.ok)
@@ -850,8 +849,7 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   const auto idempotency = connection_.execute(
       "INSERT INTO "
       "idempotency(actor_user_id,idempotency_key,payload_hash,response,status_"
-      "code) "
-      "VALUES(?,?,?,?,200)",
+      "code) VALUES(?,?,?,?,200)",
       {request.userId, request.idempotencyKey, QString::fromLatin1(payloadHash),
        QString::fromUtf8(compact(response))});
   if (!idempotency.ok)
@@ -861,7 +859,7 @@ MySqlBookingRepository::reschedule(quint64 orderId,
   return {true, 200, {}, response};
 }
 
-BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
+BookingResult PgBookingRepository::cancel(const OrderMutation &request) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   if (!request.userId || !request.orderId || request.idempotencyKey.isEmpty() ||
@@ -871,7 +869,7 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
   const auto payloadHash =
       QCryptographicHash::hash(compact(payload), QCryptographicHash::Sha256)
           .toHex();
-  MySqlTransaction transaction(connection_);
+  PgTransaction transaction(connection_);
   if (!transaction.begin())
     return failure(503, transaction.lastError());
   const auto carts = connection_.execute(
@@ -888,8 +886,8 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
   if (user.rows.isEmpty())
     return failure(404, "用户不存在");
   const auto previous = connection_.execute(
-      "SELECT payload_hash,response,status_code FROM idempotency "
-      "WHERE actor_user_id=? AND idempotency_key=? FOR UPDATE",
+      "SELECT payload_hash,response,status_code FROM idempotency WHERE "
+      "actor_user_id=? AND idempotency_key=? FOR UPDATE",
       {request.userId, request.idempotencyKey});
   if (!previous.ok)
     return databaseFailure(previous);
@@ -904,12 +902,11 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
     return {true, row[2].toInt(), {}, response};
   }
 
-  const auto current =
-      connection_.execute("SELECT "
-                          "id,user_id,COALESCE(cart_id,0),service_day,slot,"
-                          "duration_slots,state,revision "
-                          "FROM orders WHERE id=? FOR UPDATE",
-                          {QVariant(request.orderId)});
+  const auto current = connection_.execute(
+      "SELECT "
+      "id,user_id,COALESCE(cart_id,0),service_day,slot,duration_slots,state,"
+      "revision FROM orders WHERE id=? FOR UPDATE",
+      {QVariant(request.orderId)});
   if (!current.ok)
     return databaseFailure(current);
   if (current.rows.isEmpty())
@@ -934,12 +931,11 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
       return databaseFailure(debit);
   }
   if (request.expiry) {
-    auto due =
-        connection_.execute("SELECT 1 FROM orders o LEFT JOIN waitlist w ON "
-                            "w.order_id=o.id WHERE o.id=? AND "
-                            "IF(o.state='confirming',w.confirm_deadline,o."
-                            "pickup_deadline)<=UTC_TIMESTAMP() FOR UPDATE",
-                            {request.orderId});
+    auto due = connection_.execute(
+        "SELECT 1 FROM orders o LEFT JOIN waitlist w ON w.order_id=o.id WHERE "
+        "o.id=? AND (CASE WHEN o.state='confirming' THEN w.confirm_deadline "
+        "ELSE o.pickup_deadline END)<=LOCALTIMESTAMP FOR UPDATE OF o",
+        {request.orderId});
     if (!due.ok || due.rows.empty())
       return failure(409, "未到截止时间");
   }
@@ -952,26 +948,26 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
   if (!deletedPersonal.ok)
     return databaseFailure(deletedPersonal);
   const auto updated = connection_.execute(
-      "UPDATE orders SET "
-      "state=IF(?,'expired','cancelled'),cart_id=NULL,revision=revision+1,"
-      "cancelled_at=UTC_TIMESTAMP(6) WHERE id=? AND revision=? AND state=?",
+      "UPDATE orders SET state=CASE WHEN ?::boolean THEN 'expired' ELSE "
+      "'cancelled' "
+      "END,cart_id=NULL,revision=revision+1,cancelled_at=LOCALTIMESTAMP WHERE "
+      "id=? AND revision=? AND state=?",
       {request.expiry, QVariant(request.orderId), oldRevision, oldState});
   if (!updated.ok)
     return databaseFailure(updated);
   if (updated.affectedRows != 1)
     return failure(409, "订单已被其他请求修改");
   const auto helpers = connection_.execute(
-      "UPDATE helpers SET state='left',left_at=UTC_TIMESTAMP(6) "
-      "WHERE order_id=? AND state='joined'",
+      "UPDATE helpers SET state='left',left_at=LOCALTIMESTAMP WHERE order_id=? "
+      "AND state='joined'",
       {QVariant(request.orderId)});
   if (!helpers.ok)
     return databaseFailure(helpers);
   if (oldState == "waitlisted" || oldState == "confirming") {
-    const auto waiting =
-        connection_.execute("UPDATE waitlist SET "
-                            "status=IF(?,'expired','cancelled'),resolved_at="
-                            "UTC_TIMESTAMP(6) WHERE order_id=?",
-                            {request.expiry, QVariant(request.orderId)});
+    const auto waiting = connection_.execute(
+        "UPDATE waitlist SET status=CASE WHEN ?::boolean THEN 'expired' ELSE "
+        "'cancelled' END,resolved_at=LOCALTIMESTAMP WHERE order_id=?",
+        {request.expiry, QVariant(request.orderId)});
     if (!waiting.ok)
       return databaseFailure(waiting);
   }
@@ -1009,8 +1005,7 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
   const auto audit = connection_.execute(
       "INSERT INTO "
       "audit_log(actor_user_id,action,resource_type,resource_id,request_id,"
-      "detail) "
-      "VALUES(?, 'order.cancel', 'order', ?, ?, ?)",
+      "detail) VALUES(?, 'order.cancel', 'order', ?, ?, ?)",
       {request.userId, QString::number(request.orderId), request.requestId,
        QString::fromUtf8(compact(response))});
   if (!audit.ok)
@@ -1018,8 +1013,7 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
   const auto idempotency = connection_.execute(
       "INSERT INTO "
       "idempotency(actor_user_id,idempotency_key,payload_hash,response,status_"
-      "code) "
-      "VALUES(?,?,?,?,200)",
+      "code) VALUES(?,?,?,?,200)",
       {request.userId, request.idempotencyKey, QString::fromLatin1(payloadHash),
        QString::fromUtf8(compact(response))});
   if (!idempotency.ok)
@@ -1029,7 +1023,7 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
   return {true, 200, {}, response};
 }
 
-BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
+BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
   static const QSet<QString> supported{
       "pickup",  "return", "help",    "leave",   "confirm", "withdraw",
       "recruit", "rate",   "handoff", "message", "read",    "device",
@@ -1044,7 +1038,7 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
   const auto payloadHash = QCryptographicHash::hash(compact(request.json()),
                                                     QCryptographicHash::Sha256)
                                .toHex();
-  MySqlTransaction transaction(connection_);
+  PgTransaction transaction(connection_);
   if (!transaction.begin())
     return failure(503, transaction.lastError());
   const auto carts =
@@ -1058,8 +1052,8 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
   if (user.rows.isEmpty())
     return failure(404, "用户不存在");
   const auto previous = connection_.execute(
-      "SELECT payload_hash,response,status_code FROM idempotency "
-      "WHERE actor_user_id=? AND idempotency_key=? FOR UPDATE",
+      "SELECT payload_hash,response,status_code FROM idempotency WHERE "
+      "actor_user_id=? AND idempotency_key=? FOR UPDATE",
       {request.userId, request.idempotencyKey});
   if (!previous.ok)
     return databaseFailure(previous);
@@ -1094,7 +1088,7 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
             "credit_ledger(user_id,order_id,biz_type,biz_key,delta,rule_code,"
             "reason,reference_ledger_id) SELECT "
             "user_id,order_id,'reverse',CAST(id AS "
-            "CHAR),-delta,'FIX','申诉冲正',id FROM credit_ledger WHERE "
+            "text),-delta,'FIX','申诉冲正',id FROM credit_ledger WHERE "
             "user_id=? AND order_id=? AND biz_type='miss'",
             {t[0], t[2]});
         if (!z.ok || !z.affectedRows)
@@ -1106,7 +1100,8 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
         return databaseFailure(z);
       z = connection_.execute(
           "INSERT INTO notifications(user_id,event_type,payload) "
-          "VALUES(?,'ticket.closed',JSON_OBJECT('id',?,'accepted',?))",
+          "VALUES(?,'ticket.closed',jsonb_build_object('id',?::bigint,'"
+          "accepted',?::boolean))",
           {t[0], id, accept});
       if (!z.ok)
         return databaseFailure(z);
@@ -1123,7 +1118,8 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
       if (!permitted.ok || permitted.rows.empty())
         return failure(404, "没有对应记录");
       auto z = connection_.execute(
-          "INSERT INTO tickets(actor,kind,ref_id,description) VALUES(?,?,?,?)",
+          "INSERT INTO tickets(actor,kind,ref_id,description) VALUES(?,?,?,?) "
+          "RETURNING id",
           {request.userId, op, id, text});
       if (!z.ok)
         return databaseFailure(z);
@@ -1149,10 +1145,10 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
   }
   if (request.operation == "device" || request.operation == "read") {
     if (request.operation == "read") {
-      auto mark = connection_.execute(
-          "UPDATE notifications SET read_at=UTC_TIMESTAMP() WHERE user_id=? "
-          "AND id<=?",
-          {request.userId, request.orderId});
+      auto mark =
+          connection_.execute("UPDATE notifications SET read_at=LOCALTIMESTAMP "
+                              "WHERE user_id=? AND id<=?",
+                              {request.userId, request.orderId});
       if (!mark.ok)
         return databaseFailure(mark);
     } else {
@@ -1182,12 +1178,13 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
           {status, request.orderId});
       if (!z.ok || !z.affectedRows)
         return failure(404, "车辆不存在");
-      z = connection_.execute(
-          "INSERT INTO "
-          "audit_log(actor_user_id,action,resource_type,resource_id,request_id,"
-          "detail) VALUES(?,'cart.update','cart',?,?,JSON_OBJECT('status',?))",
-          {request.userId, QString::number(request.orderId), request.requestId,
-           status});
+      z = connection_.execute("INSERT INTO "
+                              "audit_log(actor_user_id,action,resource_type,"
+                              "resource_id,request_id,detail) "
+                              "VALUES(?,'cart.update','cart',?,?,jsonb_build_"
+                              "object('status',?::text))",
+                              {request.userId, QString::number(request.orderId),
+                               request.requestId, status});
       if (!z.ok)
         return databaseFailure(z);
     }
@@ -1198,9 +1195,9 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
   const auto current = connection_.execute(
       "SELECT "
       "o.id,o.user_id,COALESCE(o.cart_id,0),o.service_day,o.slot,o.duration_"
-      "slots,"
-      "o.state,o.need_helper,o.revision,COALESCE(c.status,'') FROM orders o "
-      "LEFT JOIN carts c ON c.id=o.cart_id WHERE o.id=? FOR UPDATE",
+      "slots,o.state,o.need_helper,o.revision,COALESCE(c.status,'') FROM "
+      "orders o LEFT JOIN carts c ON c.id=o.cart_id WHERE o.id=? FOR UPDATE OF "
+      "o",
       {QVariant(request.orderId)});
   if (!current.ok)
     return databaseFailure(current);
@@ -1234,8 +1231,10 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
       return failure(403, "请检查订单状态与归属");
     QString code = QUuid::createUuid().toString(QUuid::Id128).left(12);
     auto pass = connection_.execute(
-        "REPLACE INTO passes(order_id,op,code_hash,expires) "
-        "VALUES(?,?,SHA2(?,256),UTC_TIMESTAMP()+INTERVAL 2 MINUTE)",
+        "INSERT INTO passes(order_id,op,code_hash,expires) "
+        "VALUES(?,?,encode(sha256(convert_to(?,'UTF8')),'hex'),LOCALTIMESTAMP+"
+        "interval '2 minutes') ON CONFLICT(order_id) DO UPDATE SET "
+        "op=excluded.op,code_hash=excluded.code_hash,expires=excluded.expires",
         {request.orderId, oldState == "booked" ? "pickup" : "return", code});
     if (!pass.ok || !transaction.commit())
       return failure(503, "生成失败");
@@ -1246,9 +1245,9 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
         request.extras["revision"].toInt() != revision)
       return failure(409, "无法确认，请刷新订单");
     auto accepted = connection_.execute(
-        "UPDATE waitlist SET status='promoted',resolved_at=UTC_TIMESTAMP() "
+        "UPDATE waitlist SET status='promoted',resolved_at=LOCALTIMESTAMP "
         "WHERE order_id=? AND status='confirming' AND "
-        "confirm_deadline>UTC_TIMESTAMP()",
+        "confirm_deadline>LOCALTIMESTAMP",
         {request.orderId});
     if (!accepted.ok || !accepted.affectedRows)
       return failure(409, "确认已超时");
@@ -1323,7 +1322,8 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
         qEnvironmentVariableIntValue("MOVERELAY_REQUIRE_CODE") == 1) {
       auto burned = connection_.execute(
           "DELETE FROM passes WHERE order_id=? AND op=? AND "
-          "expires>UTC_TIMESTAMP() AND code_hash=SHA2(?,256)",
+          "expires>LOCALTIMESTAMP AND "
+          "code_hash=encode(sha256(convert_to(?,'UTF8')),'hex')",
           {request.orderId, request.operation,
            request.extras["code"].toString()});
       if (!burned.ok || burned.affectedRows != 1)
@@ -1334,8 +1334,8 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
         return failure(409, "只有已分配且未取车的订单可以取车");
       {
         auto allowed = connection_.execute(
-            "SELECT 1 FROM orders WHERE id=? AND UTC_TIMESTAMP() BETWEEN "
-            "pickup_deadline-INTERVAL 25 MINUTE AND pickup_deadline",
+            "SELECT 1 FROM orders WHERE id=? AND LOCALTIMESTAMP BETWEEN "
+            "pickup_deadline-interval '25 minutes' AND pickup_deadline",
             {request.orderId});
         if (!allowed.ok || allowed.rows.empty())
           return failure(409, "请在开始前10分钟至开始后15分钟内取车");
@@ -1401,8 +1401,8 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
         helper.rows.size() >= capacity.rows.first()[0].toInt())
       return failure(409, "助搬人数已满");
     const auto conflict = connection_.execute(
-        "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? "
-        "AND slot>=? AND slot<? LIMIT 1 FOR UPDATE",
+        "SELECT order_id FROM user_slots WHERE user_id=? AND service_day=? AND "
+        "slot>=? AND slot<? LIMIT 1 FOR UPDATE",
         {request.userId, order[3].toString(), order[4].toInt(),
          order[4].toInt() + order[5].toInt()});
     if (!conflict.ok)
@@ -1411,12 +1411,12 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
       return failure(409, "你在该订单时段已有安排");
     const auto joined = connection_.execute(
         "INSERT INTO helpers(order_id,user_id,state) VALUES(?,?,'joined') ON "
-        "DUPLICATE KEY UPDATE "
-        "state='joined',left_at=NULL,joined_at=UTC_TIMESTAMP()",
+        "CONFLICT(order_id,user_id) DO UPDATE SET "
+        "state='joined',left_at=NULL,joined_at=LOCALTIMESTAMP",
         {QVariant(request.orderId), request.userId});
     if (!joined.ok)
-      return joined.errorCode == 1062 ? failure(409, "不能重复加入助搬")
-                                      : databaseFailure(joined);
+      return joined.errorCode == 23505 ? failure(409, "不能重复加入助搬")
+                                       : databaseFailure(joined);
     for (int offset = 0; offset < order[5].toInt(); ++offset) {
       const auto personal = connection_.execute(
           "INSERT INTO "
@@ -1425,7 +1425,7 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
           {request.userId, order[3].toString(), order[4].toInt() + offset,
            QVariant(request.orderId)});
       if (!personal.ok)
-        return personal.errorCode == 1062
+        return personal.errorCode == 23505
                    ? failure(409, "个人时间冲突，助搬已整体回滚")
                    : databaseFailure(personal);
     }
@@ -1441,8 +1441,8 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
     if (helper.rows.isEmpty())
       return failure(409, "你尚未加入该订单的助搬");
     const auto left = connection_.execute(
-        "UPDATE helpers SET state='left',left_at=UTC_TIMESTAMP(6) "
-        "WHERE order_id=? AND user_id=? AND state='joined'",
+        "UPDATE helpers SET state='left',left_at=LOCALTIMESTAMP WHERE "
+        "order_id=? AND user_id=? AND state='joined'",
         {QVariant(request.orderId), request.userId});
     if (!left.ok)
       return databaseFailure(left);
@@ -1454,9 +1454,9 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
       return databaseFailure(personal);
   }
   const auto updated = connection_.execute(
-      "UPDATE orders SET state=?,revision=revision+1,"
-      "completed_at=IF(?='completed',UTC_TIMESTAMP(6),completed_at) "
-      "WHERE id=? AND revision=? AND state=?",
+      "UPDATE orders SET state=?,revision=revision+1,completed_at=CASE WHEN "
+      "?='completed' THEN LOCALTIMESTAMP ELSE completed_at END WHERE id=? AND "
+      "revision=? AND state=?",
       {newState, newState, QVariant(request.orderId), revision, oldState});
   if (!updated.ok)
     return databaseFailure(updated);
@@ -1471,17 +1471,17 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
     response["helperId"] = QString::number(request.userId);
   if (request.operation == "return") {
     auto moved =
-        connection_.execute("UPDATE carts c JOIN orders o ON c.id=o.cart_id "
-                            "SET c.station_id=o.to_station_id WHERE o.id=?",
+        connection_.execute("UPDATE carts c SET station_id=o.to_station_id "
+                            "FROM orders o WHERE c.id=o.cart_id AND o.id=?",
                             {request.orderId});
     if (!moved.ok)
       return databaseFailure(moved);
     auto z = connection_.execute(
         "INSERT INTO "
         "credit_ledger(user_id,order_id,biz_type,biz_key,delta,rule_code,"
-        "reason) SELECT user_id,id,'return',CAST(id AS CHAR),2,'R1','按单归还' "
+        "reason) SELECT user_id,id,'return',CAST(id AS text),2,'R1','按单归还' "
         "FROM orders WHERE id=? UNION ALL SELECT "
-        "user_id,order_id,'help',CAST(order_id AS CHAR),5,'H1','完成助搬' FROM "
+        "user_id,order_id,'help',CAST(order_id AS text),5,'H1','完成助搬' FROM "
         "helpers WHERE order_id=? AND state='joined'",
         {request.orderId, request.orderId});
     if (!z.ok)
@@ -1507,21 +1507,19 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
        QString::number(request.orderId), QString::fromUtf8(compact(response))});
   if (!event.ok)
     return databaseFailure(event);
-  const auto audit =
-      connection_.execute("INSERT INTO "
-                          "audit_log(actor_user_id,action,resource_type,"
-                          "resource_id,request_id,detail) "
-                          "VALUES(?, ?, 'order', ?, ?, ?)",
-                          {request.userId, "order." + request.operation,
-                           QString::number(request.orderId), request.requestId,
-                           QString::fromUtf8(compact(response))});
+  const auto audit = connection_.execute(
+      "INSERT INTO "
+      "audit_log(actor_user_id,action,resource_type,resource_id,request_id,"
+      "detail) VALUES(?, ?, 'order', ?, ?, ?)",
+      {request.userId, "order." + request.operation,
+       QString::number(request.orderId), request.requestId,
+       QString::fromUtf8(compact(response))});
   if (!audit.ok)
     return databaseFailure(audit);
   const auto idempotency = connection_.execute(
       "INSERT INTO "
       "idempotency(actor_user_id,idempotency_key,payload_hash,response,status_"
-      "code) "
-      "VALUES(?,?,?,?,200)",
+      "code) VALUES(?,?,?,?,200)",
       {request.userId, request.idempotencyKey, QString::fromLatin1(payloadHash),
        QString::fromUtf8(compact(response))});
   if (!idempotency.ok)
@@ -1531,16 +1529,15 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
   return {true, 200, {}, response};
 }
 
-BookingResult MySqlBookingRepository::inventory(const QString &date) {
+BookingResult PgBookingRepository::inventory(const QString &date) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   const auto parsed = QDate::fromString(date, Qt::ISODate);
   if (!parsed.isValid() || parsed.toString(Qt::ISODate) != date)
     return failure(400, "日期格式无效");
   const auto result = connection_.execute(
-      "SELECT c.id,c.code,c.status,cs.slot FROM carts c "
-      "LEFT JOIN cart_slots cs ON cs.cart_id=c.id AND cs.service_day=? "
-      "ORDER BY c.id,cs.slot",
+      "SELECT c.id,c.code,c.status,cs.slot FROM carts c LEFT JOIN cart_slots "
+      "cs ON cs.cart_id=c.id AND cs.service_day=? ORDER BY c.id,cs.slot",
       {date});
   if (!result.ok)
     return databaseFailure(result);
@@ -1563,11 +1560,10 @@ BookingResult MySqlBookingRepository::inventory(const QString &date) {
       carts[indexes[cartId]] = cart;
     }
   }
-  const auto waiting =
-      connection_.execute("SELECT slot,COUNT(*) FROM waitlist WHERE "
-                          "service_day=? AND status='waiting' "
-                          "GROUP BY slot ORDER BY slot",
-                          {date});
+  const auto waiting = connection_.execute(
+      "SELECT slot,COUNT(*) FROM waitlist WHERE service_day=? AND "
+      "status='waiting' GROUP BY slot ORDER BY slot",
+      {date});
   if (!waiting.ok)
     return databaseFailure(waiting);
   A waitlist;
@@ -1585,25 +1581,25 @@ BookingResult MySqlBookingRepository::inventory(const QString &date) {
   return {true, 200, {}, response};
 }
 
-BookingResult MySqlBookingRepository::order(quint64 userId, quint64 orderId) {
+BookingResult PgBookingRepository::order(quint64 userId, quint64 orderId) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   if (!userId || !orderId)
     return failure(400, "用户或订单编号无效");
-  const auto result = connection_.execute(
-      "SELECT id,user_id,COALESCE(cart_id,0),from_station_id,to_station_id,"
-      "service_day,slot,duration_slots,state,need_helper,revision FROM orders "
-      "WHERE id=?",
-      {QVariant(orderId)});
+  const auto result =
+      connection_.execute("SELECT "
+                          "id,user_id,COALESCE(cart_id,0),from_station_id,to_"
+                          "station_id,service_day,slot,duration_slots,state,"
+                          "need_helper,revision FROM orders WHERE id=?",
+                          {QVariant(orderId)});
   if (!result.ok)
     return databaseFailure(result);
   if (result.rows.isEmpty())
     return failure(404, "订单不存在");
   const auto row = result.rows.first();
   const auto permission = connection_.execute(
-      "SELECT 'owner' FROM orders WHERE id=? AND user_id=? "
-      "UNION SELECT 'helper' FROM helpers WHERE order_id=? AND user_id=? AND "
-      "state='joined' "
+      "SELECT 'owner' FROM orders WHERE id=? AND user_id=? UNION SELECT "
+      "'helper' FROM helpers WHERE order_id=? AND user_id=? AND state='joined' "
       "UNION SELECT 'admin' FROM user_roles WHERE user_id=? AND "
       "role_code='admin' LIMIT 1",
       {QVariant(orderId), userId, QVariant(orderId), userId, userId});
@@ -1670,22 +1666,20 @@ BookingResult MySqlBookingRepository::order(quint64 userId, quint64 orderId) {
   return {true, 200, {}, order};
 }
 
-BookingResult MySqlBookingRepository::events(const EventRequest &request) {
+BookingResult PgBookingRepository::events(const EventRequest &request) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   if (request.limit < 1 || request.limit > 200)
     return failure(400, "事件分页大小必须为 1–200");
-  QString sql = "SELECT x.id,x.event_id,x.event_type,x.aggregate_id,x.payload,"
-                "COALESCE(o.user_id,0),x.created_at FROM outbox x "
-                "LEFT JOIN orders o ON o.id=CAST(x.aggregate_id AS UNSIGNED) "
-                "WHERE x.id>? ";
+  QString sql = "SELECT "
+                "x.id,x.event_id,x.event_type,x.aggregate_id,x.payload,"
+                "COALESCE(o.user_id,0),x.created_at FROM outbox x LEFT JOIN "
+                "orders o ON o.id=CAST(x.aggregate_id AS bigint) WHERE x.id>? ";
   QVariantList parameters{request.afterId};
   if (request.userId) {
     sql += "AND (o.user_id=? OR EXISTS(SELECT 1 FROM helpers h WHERE "
-           "h.order_id=o.id "
-           "AND h.user_id=? AND h.state='joined') "
-           "OR JSON_UNQUOTE(JSON_EXTRACT(x.payload,'$.userId'))=? "
-           "OR JSON_UNQUOTE(JSON_EXTRACT(x.payload,'$.helperId'))=?) ";
+           "h.order_id=o.id AND h.user_id=? AND h.state='joined') OR "
+           "(x.payload->>'userId')=? OR (x.payload->>'helperId')=?) ";
     parameters << request.userId << request.userId
                << QString::number(request.userId)
                << QString::number(request.userId);
@@ -1720,32 +1714,30 @@ BookingResult MySqlBookingRepository::events(const EventRequest &request) {
            {"hasMore", result.rows.size() == request.limit}}};
 }
 
-BookingResult MySqlBookingRepository::markPublished(quint64 eventId) {
+BookingResult PgBookingRepository::markPublished(quint64 eventId) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   const auto result = connection_.execute(
-      "UPDATE outbox SET published_at=UTC_TIMESTAMP(6),attempts=attempts+1 "
-      "WHERE id<=? AND published_at IS NULL",
+      "UPDATE outbox SET published_at=LOCALTIMESTAMP,attempts=attempts+1 WHERE "
+      "id<=? AND published_at IS NULL",
       {QVariant(eventId)});
   if (!result.ok)
     return databaseFailure(result);
   return {true, 200, {}, {{"publishedThrough", QString::number(eventId)}}};
 }
 
-BookingResult MySqlBookingRepository::notifications(quint64 userId,
-                                                    quint64 beforeId,
-                                                    int limit) {
+BookingResult PgBookingRepository::notifications(quint64 userId,
+                                                 quint64 beforeId, int limit) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   if (!userId || limit < 1 || limit > 100)
     return failure(400, "用户或通知分页参数无效");
-  const auto result =
-      connection_.execute("SELECT "
-                          "id,event_type,COALESCE(order_id,0),payload,COALESCE("
-                          "read_at,''),created_at "
-                          "FROM notifications WHERE user_id=? AND (?=0 OR "
-                          "id<?) ORDER BY id DESC LIMIT ?",
-                          {userId, beforeId, beforeId, limit});
+  const auto result = connection_.execute(
+      "SELECT "
+      "id,event_type,COALESCE(order_id,0),payload,COALESCE(read_at::text,''),"
+      "created_at FROM notifications WHERE user_id=? AND (?::bigint=0 OR id<?) "
+      "ORDER BY id DESC LIMIT ?",
+      {userId, beforeId, beforeId, limit});
   if (!result.ok)
     return databaseFailure(result);
   A items;
@@ -1768,7 +1760,7 @@ BookingResult MySqlBookingRepository::notifications(quint64 userId,
 }
 
 BookingResult
-MySqlBookingRepository::sessionSnapshot(const QString &sessionToken) {
+PgBookingRepository::sessionSnapshot(const QString &sessionToken) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   if (QUuid(sessionToken).isNull())
@@ -1777,9 +1769,8 @@ MySqlBookingRepository::sessionSnapshot(const QString &sessionToken) {
                                                   QCryptographicHash::Sha256)
                              .toHex();
   const auto session = connection_.execute(
-      "SELECT s.user_id FROM sessions s JOIN users u ON u.id=s.user_id "
-      "WHERE s.token_hash=? AND s.revoked_at IS NULL AND "
-      "s.expires_at>UTC_TIMESTAMP(6) "
+      "SELECT s.user_id FROM sessions s JOIN users u ON u.id=s.user_id WHERE "
+      "s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>LOCALTIMESTAMP "
       "AND u.status='active' LIMIT 1",
       {QString::fromLatin1(tokenHash)});
   if (!session.ok)
@@ -1791,7 +1782,8 @@ MySqlBookingRepository::sessionSnapshot(const QString &sessionToken) {
   if (!error_.isEmpty())
     return failure(503, error_);
   const auto status = connection_.execute(
-      "SELECT CURRENT_TIMESTAMP(6),COALESCE((SELECT MAX(id) FROM outbox),0)");
+      "SELECT to_char(LOCALTIMESTAMP,'YYYY-MM-DD "
+      "HH24:MI:SS.MS'),COALESCE((SELECT MAX(id) FROM outbox),0)");
   if (!status.ok)
     return databaseFailure(status);
   const auto roles = connection_.execute(
@@ -1844,17 +1836,17 @@ MySqlBookingRepository::sessionSnapshot(const QString &sessionToken) {
   return {true, 200, {}, response};
 }
 
-A MySqlBookingRepository::snapshot(quint64 userId) {
+A PgBookingRepository::snapshot(quint64 userId) {
   error_.clear();
   if (!connection_.isOpen() && !open()) {
     error_ = lastError();
     return {};
   }
   const auto result = connection_.execute(
-      "SELECT id,user_id,COALESCE(cart_id,0),from_station_id,to_station_id,"
-      "service_day,slot,duration_slots,state,need_helper,revision,helper_limit "
-      "FROM orders "
-      "WHERE service_day>=UTC_DATE()-INTERVAL 7 DAY OR state='picked_up' ORDER "
+      "SELECT "
+      "id,user_id,COALESCE(cart_id,0),from_station_id,to_station_id,service_"
+      "day,slot,duration_slots,state,need_helper,revision,helper_limit FROM "
+      "orders WHERE service_day>=CURRENT_DATE - 7 OR state='picked_up' ORDER "
       "BY id DESC LIMIT 1500");
   if (!result.ok) {
     error_ = result.error;

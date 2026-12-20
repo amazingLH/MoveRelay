@@ -6,14 +6,14 @@
 #include <vector>
 
 namespace {
-using infrastructure::MySqlConfig;
-using infrastructure::MySqlConnection;
+using infrastructure::PgConfig;
+using infrastructure::PgConnection;
 using repository::BookingRequest;
-using repository::MySqlBookingRepository;
+using repository::PgBookingRepository;
 constexpr quint64 firstUser = 900001;
 constexpr quint64 lastUser = 900016;
 
-bool run(MySqlConnection &connection, const QString &sql,
+bool run(PgConnection &connection, const QString &sql,
          const QVariantList &parameters = {}) {
   const auto result = connection.execute(sql, parameters);
   if (!result.ok)
@@ -21,26 +21,26 @@ bool run(MySqlConnection &connection, const QString &sql,
   return result.ok;
 }
 
-bool cleanup(MySqlConnection &connection) {
+bool cleanup(PgConnection &connection) {
   const QVariantList users{firstUser, lastUser};
   const QStringList statements{
-      "DELETE x FROM outbox x JOIN orders o ON x.aggregate_type='order' "
-      "AND x.aggregate_id=CAST(o.id AS CHAR) WHERE o.user_id BETWEEN ? AND ?",
+      "DELETE FROM outbox x USING orders o WHERE x.aggregate_type='order' "
+      "AND x.aggregate_id=CAST(o.id AS text) AND o.user_id BETWEEN ? AND ?",
       "DELETE FROM audit_log WHERE actor_user_id BETWEEN ? AND ?",
       "DELETE FROM idempotency WHERE actor_user_id BETWEEN ? AND ?",
-      "DELETE x FROM notifications x JOIN orders o ON x.order_id=o.id "
-      "WHERE o.user_id BETWEEN ? AND ?",
-      "DELETE x FROM messages x JOIN orders o ON x.order_id=o.id "
-      "WHERE o.user_id BETWEEN ? AND ?",
-      "DELETE x FROM credit_ledger x JOIN orders o ON x.order_id=o.id "
-      "WHERE o.user_id BETWEEN ? AND ?",
-      "DELETE x FROM helpers x JOIN orders o ON x.order_id=o.id "
-      "WHERE o.user_id BETWEEN ? AND ?",
+      "DELETE FROM notifications x USING orders o WHERE x.order_id=o.id "
+      "AND o.user_id BETWEEN ? AND ?",
+      "DELETE FROM messages x USING orders o WHERE x.order_id=o.id "
+      "AND o.user_id BETWEEN ? AND ?",
+      "DELETE FROM credit_ledger x USING orders o WHERE x.order_id=o.id "
+      "AND o.user_id BETWEEN ? AND ?",
+      "DELETE FROM helpers x USING orders o WHERE x.order_id=o.id "
+      "AND o.user_id BETWEEN ? AND ?",
       "DELETE FROM waitlist WHERE user_id BETWEEN ? AND ?",
-      "DELETE x FROM cart_slots x JOIN orders o ON x.order_id=o.id "
-      "WHERE o.user_id BETWEEN ? AND ?",
-      "DELETE x FROM user_slots x JOIN orders o ON x.order_id=o.id "
-      "WHERE o.user_id BETWEEN ? AND ?",
+      "DELETE FROM cart_slots x USING orders o WHERE x.order_id=o.id "
+      "AND o.user_id BETWEEN ? AND ?",
+      "DELETE FROM user_slots x USING orders o WHERE x.order_id=o.id "
+      "AND o.user_id BETWEEN ? AND ?",
       "DELETE FROM orders WHERE user_id BETWEEN ? AND ?",
       "DELETE FROM sessions WHERE user_id BETWEEN ? AND ?",
       "DELETE FROM user_roles WHERE user_id BETWEEN ? AND ?",
@@ -57,7 +57,7 @@ bool cleanup(MySqlConnection &connection) {
          run(connection, "DELETE FROM users WHERE login_name='fixture-auth'");
 }
 
-int scalar(MySqlConnection &connection, const QString &sql, bool *ok) {
+int scalar(PgConnection &connection, const QString &sql, bool *ok) {
   const auto result = connection.execute(sql, {firstUser, lastUser});
   *ok = result.ok && result.rows.size() == 1;
   return *ok ? result.rows.first().first().toInt() : -1;
@@ -66,12 +66,12 @@ int scalar(MySqlConnection &connection, const QString &sql, bool *ok) {
 
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
-  const auto config = MySqlConfig::fromEnvironment();
-  if (config.database != "moverelay_dev") {
+  const auto config = PgConfig::fromEnvironment();
+  if (config.database != "moverelay_dev" || !qEnvironmentVariableIsSet("MR_TEMP_DB")) {
     QTextStream(stderr) << "Refusing fixture test outside moverelay_dev\n";
     return 2;
   }
-  MySqlConnection fixture(config);
+  PgConnection fixture(config);
   if (!fixture.open()) {
     QTextStream(stderr) << "Fixture connection failed: " << fixture.lastError() << "\n";
     return 3;
@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
   std::vector<std::thread> threads;
   for (size_t i = 0; i < requests.size(); ++i)
     threads.emplace_back([&, i] {
-      MySqlBookingRepository repository(config);
+      PgBookingRepository repository(config);
       results[i] = repository.open() ? repository.book(requests[i])
                                      : repository::BookingResult{false, 503,
                                                                  repository.lastError(), {}};
@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
   }
   bool valid = errors == 0 && booked == 3 && waiting == 13;
 
-  MySqlBookingRepository repository(config);
+  PgBookingRepository repository(config);
   valid = repository.open() && valid;
   const auto replay = repository.book(requests.front());
   valid = replay.ok && replay.response["orderId"] == results.front().response["orderId"] &&
@@ -158,7 +158,7 @@ int main(int argc, char **argv) {
   const auto outboxCount = scalar(
       fixture,
       "SELECT COUNT(*) FROM outbox x JOIN orders o ON x.aggregate_type='order' "
-      "AND x.aggregate_id=CAST(o.id AS CHAR) WHERE o.user_id BETWEEN ? AND ?",
+      "AND x.aggregate_id=CAST(o.id AS text) WHERE o.user_id BETWEEN ? AND ?",
       &countOk);
   valid = countOk && outboxCount == 16 && valid;
   const auto idempotencyCount = scalar(
@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
   const auto outboxAfterCancel = scalar(
       fixture,
       "SELECT COUNT(*) FROM outbox x JOIN orders o ON x.aggregate_type='order' "
-      "AND x.aggregate_id=CAST(o.id AS CHAR) WHERE o.user_id BETWEEN ? AND ?",
+      "AND x.aggregate_id=CAST(o.id AS text) WHERE o.user_id BETWEEN ? AND ?",
       &countOk);
   cancelOk = countOk && outboxAfterCancel == 18 && cancelOk;
   valid = cancelOk && valid;
@@ -341,6 +341,7 @@ int main(int argc, char **argv) {
   mutationOk = helpingVisible && mutationOk;
   const auto left = repository.mutate(mutation(firstUser + 1, asynchronousOrder, "leave"));
   mutationOk = left.ok && mutationOk;
+  mutationOk = run(fixture, "UPDATE orders SET pickup_deadline=LOCALTIMESTAMP+interval '5 minutes' WHERE id=?", {asynchronousOrder}) && mutationOk;
   const auto pickedUp = repository.mutate(mutation(firstUser, asynchronousOrder, "pickup"));
   mutationOk = pickedUp.ok && pickedUp.response["state"] == "picked_up" && mutationOk;
   const auto returned = repository.mutate(mutation(firstUser, asynchronousOrder, "return"));
@@ -387,7 +388,7 @@ int main(int argc, char **argv) {
   valid = authOk && valid;
 
   const auto cleaned = cleanup(fixture);
-  QTextStream(stdout) << "MySQL booking: booked=" << booked << ", waitlisted=" << waiting
+  QTextStream(stdout) << "PostgreSQL booking: booked=" << booked << ", waitlisted=" << waiting
                       << ", errors=" << errors << ", cart_slots=" << cartCount
                       << ", user_slots=" << personalCount << ", outbox=" << outboxCount
                       << ", idempotency=" << idempotencyCount

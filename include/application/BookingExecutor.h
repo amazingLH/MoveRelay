@@ -12,7 +12,7 @@ using BookingCallback = std::function<void(const repository::BookingResult &)>;
 
 class BookingExecutorPool {
 public:
-  explicit BookingExecutorPool(infrastructure::MySqlConfig config,
+  explicit BookingExecutorPool(infrastructure::PgConfig config,
                                int workerCount = 2, int queueCapacity = 64);
   ~BookingExecutorPool();
   BookingExecutorPool(const BookingExecutorPool &) = delete;

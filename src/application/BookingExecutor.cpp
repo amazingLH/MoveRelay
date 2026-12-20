@@ -26,7 +26,7 @@ struct Ticket {
 
 class BookingExecutorPool::Worker final : public QThread {
 public:
-  Worker(infrastructure::MySqlConfig config, int capacity)
+  Worker(infrastructure::PgConfig config, int capacity)
       : config_(std::move(config)), capacity_(capacity) {}
 
   ~Worker() override {
@@ -51,7 +51,7 @@ public:
 
 protected:
   void run() override {
-    repository::MySqlBookingRepository repository(config_);
+    repository::PgBookingRepository repository(config_);
 #ifdef MOVERELAY_WITH_REDIS
     infrastructure::RedisClient redis(infrastructure::RedisConfig::fromEnvironment());
     InventoryCache cache(redis, repository);
@@ -123,7 +123,7 @@ protected:
   }
 
 private:
-  infrastructure::MySqlConfig config_;
+  infrastructure::PgConfig config_;
   int capacity_;
   QMutex mutex_;
   QWaitCondition ready_;
@@ -131,7 +131,7 @@ private:
   bool stopping_ = false;
 };
 
-BookingExecutorPool::BookingExecutorPool(infrastructure::MySqlConfig config,
+BookingExecutorPool::BookingExecutorPool(infrastructure::PgConfig config,
                                          int workerCount, int queueCapacity) {
   const int workers = std::clamp(workerCount, 1, 8);
   const int capacity = std::clamp(queueCapacity, 1, 256);

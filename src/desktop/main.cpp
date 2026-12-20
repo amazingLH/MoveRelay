@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
     args << "--ide";
 #else
     args << "--backend"
-         << QCoreApplication::applicationDirPath() + "/relayd_mysql.exe";
+         << QCoreApplication::applicationDirPath() + "/relayd_pg.exe";
 #endif
     auto env = QProcessEnvironment::systemEnvironment();
     env.remove("DASHSCOPE_API_KEY");
@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
             "无法连接数据库，请启动 Docker Desktop 和 trae_agent_bg 后重试。";
         desk.connecting("正在连接校园数据库…");
       } else if (stage == "build") {
-        failure = "服务端构建失败，请检查 CMake、MSVC 和 MySQL 开发环境。";
+        failure = "服务端构建失败，请检查 CMake、MSVC 和 PostgreSQL 开发环境。";
         desk.connecting("正在准备校园服务，首次构建需要一些时间…");
       } else if (stage == "starting") {
         failure = "校园服务启动失败，请检查数据库连接和服务端文件。";

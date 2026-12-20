@@ -21,8 +21,8 @@ OTHER_FILES += $$files(src/transport/*.cpp) \
                $$files(src/repository/*.cpp) \
                $$files(src/infrastructure/*.cpp)
 OTHER_FILES += $$files(tests/*.cpp, true) $$files(tests/*.py, true) \
-               $$files(scripts/verification/*.py) $$files(db/mysql/*.sql)
+               $$files(scripts/verification/*.py) $$files(db/postgres/*.sql)
 OTHER_FILES += local_service.py openapi.json README.md DEPLOY.md CMakeLists.txt
 OTHER_FILES += TRAE_Agent_BG/compose.yaml TRAE_Agent_BG/search.py \
                TRAE_Agent_BG/semantic.py TRAE_Agent_BG/guide.md \
-               TRAE_Agent_BG/setup.py TRAE_Agent_BG/start.cmd TRAE_Agent_BG/Dockerfile
+               TRAE_Agent_BG/pgclient.py TRAE_Agent_BG/business.py TRAE_Agent_BG/setup.py TRAE_Agent_BG/start.cmd TRAE_Agent_BG/Dockerfile

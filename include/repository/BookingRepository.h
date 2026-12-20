@@ -1,5 +1,5 @@
 #pragma once
-#include "infrastructure/MySqlConnection.h"
+#include "infrastructure/PgConnection.h"
 #include "domain/dispatch.h"
 
 namespace repository {
@@ -73,9 +73,9 @@ public:
   virtual A snapshot(quint64 userId) = 0;
 };
 
-class MySqlBookingRepository final : public BookingRepository {
+class PgBookingRepository final : public BookingRepository {
 public:
-  explicit MySqlBookingRepository(infrastructure::MySqlConfig config);
+  explicit PgBookingRepository(infrastructure::PgConfig config);
   bool open() override;
   QString lastError() const override;
   BookingResult authenticate(const AuthRequest &request) override;
@@ -94,7 +94,7 @@ public:
   A snapshot(quint64 userId) override;
 
 private:
-  infrastructure::MySqlConnection connection_;
+  infrastructure::PgConnection connection_;
   QString error_;
 };
 } // namespace repository

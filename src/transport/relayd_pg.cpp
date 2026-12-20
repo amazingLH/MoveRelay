@@ -10,7 +10,7 @@ QByteArray json(const O &value) {
 
 class Hub final : public QTcpServer {
 public:
-  Hub(infrastructure::MySqlConfig config, int workers)
+  Hub(infrastructure::PgConfig config, int workers)
       : executor_(std::move(config), workers, 64) {}
 
   application::BookingExecutorPool &executor() { return executor_; }
@@ -352,7 +352,7 @@ private:
 
 int main(int argc, char **argv) {
   QCoreApplication app(argc, argv);
-  const auto config = infrastructure::MySqlConfig::fromEnvironment();
+  const auto config = infrastructure::PgConfig::fromEnvironment();
   if (config.password.isEmpty() &&
       !qEnvironmentVariableIsSet("MOVERELAY_DB_ALLOW_EMPTY_PASSWORD")) {
     QTextStream(stderr) << "MOVERELAY_DB_PASSWORD is not configured\n";
@@ -377,7 +377,7 @@ int main(int argc, char **argv) {
         << "Could not start HTTP/WebSocket loopback listeners\n";
     return 4;
   }
-  QTextStream(stdout) << "MoveRelay MySQL service: NDJSON=127.0.0.1:" << port
+  QTextStream(stdout) << "MoveRelay PostgreSQL service: NDJSON=127.0.0.1:" << port
                       << ", HTTP=127.0.0.1:" << (httpPort > 0 ? httpPort : 8080)
                       << ", WS=127.0.0.1:" << (wsPort > 0 ? wsPort : 37843)
                       << "\n";
@@ -393,13 +393,13 @@ int main(int argc, char **argv) {
     QMetaObject::invokeMethod(
         &worker,
         [&] {
-          infrastructure::MySqlConnection c(config);
+          infrastructure::PgConnection c(config);
           if (c.open()) {
             auto due = c.execute(
                 "SELECT o.id,o.user_id FROM orders o LEFT JOIN waitlist w ON "
                 "w.order_id=o.id WHERE (o.state IN ('booked','waitlisted') AND "
-                "o.pickup_deadline<=UTC_TIMESTAMP()) OR (o.state='confirming' "
-                "AND w.confirm_deadline<=UTC_TIMESTAMP()) ORDER BY "
+                "o.pickup_deadline<=LOCALTIMESTAMP) OR (o.state='confirming' "
+                "AND w.confirm_deadline<=LOCALTIMESTAMP) ORDER BY "
                 "o.pickup_deadline LIMIT 32");
             for (auto row : due.rows) {
               repository::OrderMutation m;

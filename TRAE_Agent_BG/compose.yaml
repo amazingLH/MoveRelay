@@ -1,21 +1,5 @@
 name: trae_agent_bg
 services:
-  mysql:
-    image: mysql:8.4
-    environment:
-      MYSQL_DATABASE: moverelay_dev
-      MYSQL_ROOT_PASSWORD: ${MR_ROOT_PASSWORD:?Run start.cmd}
-      MYSQL_USER: mr_local
-      MYSQL_PASSWORD: ${MR_DB_PASSWORD:?Run start.cmd}
-    ports: ["127.0.0.1:18764:3306"]
-    volumes:
-      - orders:/var/lib/mysql
-      - ./init:/docker-entrypoint-initdb.d:ro
-    healthcheck:
-      test: ["CMD-SHELL","MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=tcp -umr_local moverelay_dev -e 'SELECT 1 FROM orders LIMIT 1'"]
-      interval: 5s
-      retries: 30
-    restart: unless-stopped
   redis:
     networks: [local]
     image: redis:7-alpine
@@ -38,7 +22,8 @@ services:
       test: ["CMD-SHELL","pg_isready -U postgres -d relay"]
       interval: 3s
       retries: 20
-    networks: [private]
+    ports: ["127.0.0.1:18766:5432"]
+    networks: [private,local]
     restart: unless-stopped
   search-api:
     build: .
@@ -61,4 +46,3 @@ networks:
   local:
 volumes:
   knowledge:
-  orders:

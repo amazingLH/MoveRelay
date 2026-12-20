@@ -1,43 +1,33 @@
 import os
 if os.environ.get("MR_TEMP_DB")!="1":raise SystemExit("Use probe.py with an isolated database")
-"""Verify REST and WebSocket against relayd_mysql using disposable users."""
+"""Verify REST and WebSocket against relayd_pg using disposable users."""
 import base64, datetime, hashlib, http.client, json, os, shutil, socket, struct, subprocess, sys, time, uuid
-
-DB_HOST = os.environ.get('MOVERELAY_DB_HOST', '127.0.0.1')
-DB_PORT = os.environ.get('MOVERELAY_DB_PORT', '3306')
-DB_USER = os.environ.get('MOVERELAY_DB_USER', 'moverelay_app')
-DB_NAME = os.environ.get('MOVERELAY_DB_NAME', 'moverelay_dev')
-MYSQL = shutil.which('mysql')
-if DB_NAME != 'moverelay_dev' or not MYSQL:
-    raise SystemExit('Requires mysql CLI and MOVERELAY_DB_NAME=moverelay_dev')
 
 def uid():
     return str(uuid.uuid4())
 
+container = os.environ.get('MR_TEST_CONTAINER', '')
+if not container.startswith("mr-check-"):
+    raise SystemExit("Use scripts/verification/probe.py for an isolated PostgreSQL instance")
+
 def sql(statement):
-    env = os.environ.copy()
-    env['MYSQL_PWD'] = os.environ.get('MOVERELAY_DB_PASSWORD', '')
-    result = subprocess.run([MYSQL, '--host=' + DB_HOST, '--port=' + DB_PORT,
-                             '--user=' + DB_USER, '--database=' + DB_NAME,
-                             '--default-character-set=utf8mb4', '-e', statement],
-                            env=env, capture_output=True, text=True)
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip())
-    return result.stdout.strip()
+    result = subprocess.run(['docker','exec','-i',container,'psql','-v','ON_ERROR_STOP=1','-At','-U','postgres','-d','moverelay_dev'],
+                            input=statement.encode(), capture_output=True, check=True)
+    return result.stdout.decode().strip()
 
 def cleanup():
     users = "(SELECT id FROM users WHERE login_name IN('rest-a','rest-b'))"
     statements = [
-        "DELETE x FROM outbox x JOIN orders o ON x.aggregate_type='order' AND x.aggregate_id=CAST(o.id AS CHAR) WHERE o.user_id IN " + users,
+        "DELETE FROM outbox x USING orders o WHERE x.aggregate_type='order' AND x.aggregate_id=CAST(o.id AS text) AND o.user_id IN " + users,
         "DELETE FROM audit_log WHERE actor_user_id IN " + users,
         "DELETE FROM idempotency WHERE actor_user_id IN " + users,
-        "DELETE x FROM notifications x JOIN orders o ON x.order_id=o.id WHERE o.user_id IN " + users,
-        "DELETE x FROM messages x JOIN orders o ON x.order_id=o.id WHERE o.user_id IN " + users,
-        "DELETE x FROM credit_ledger x JOIN orders o ON x.order_id=o.id WHERE o.user_id IN " + users,
-        "DELETE x FROM helpers x JOIN orders o ON x.order_id=o.id WHERE o.user_id IN " + users,
+        "DELETE FROM notifications x USING orders o WHERE x.order_id=o.id AND o.user_id IN " + users,
+        "DELETE FROM messages x USING orders o WHERE x.order_id=o.id AND o.user_id IN " + users,
+        "DELETE FROM credit_ledger x USING orders o WHERE x.order_id=o.id AND o.user_id IN " + users,
+        "DELETE FROM helpers x USING orders o WHERE x.order_id=o.id AND o.user_id IN " + users,
         "DELETE FROM waitlist WHERE user_id IN " + users,
-        "DELETE x FROM cart_slots x JOIN orders o ON x.order_id=o.id WHERE o.user_id IN " + users,
-        "DELETE x FROM user_slots x JOIN orders o ON x.order_id=o.id WHERE o.user_id IN " + users,
+        "DELETE FROM cart_slots x USING orders o WHERE x.order_id=o.id AND o.user_id IN " + users,
+        "DELETE FROM user_slots x USING orders o WHERE x.order_id=o.id AND o.user_id IN " + users,
         "DELETE FROM orders WHERE user_id IN " + users,
         "DELETE FROM sessions WHERE user_id IN " + users,
         "DELETE FROM user_roles WHERE user_id IN " + users,
@@ -139,7 +129,7 @@ os.environ['MOVERELAY_WS_PORT'] = str(WS_PORT)
 DATE = str(datetime.date.today() + datetime.timedelta(days=2))
 cleanup()
 proc = subprocess.Popen([sys.argv[1], str(TCP_PORT)], stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL)
+                        stderr=None)
 try:
     for _ in range(100):
         try:
@@ -189,7 +179,7 @@ try:
     call(path+'/helpers',token_b,{})
     call(path+'/message',token_b,{'message':'hello'})
     assert 'hello' in call(path,token_a)['messages'][0]
-    sql("UPDATE orders SET pickup_deadline=UTC_TIMESTAMP()+INTERVAL 5 MINUTE WHERE id="+str(a))
+    sql("UPDATE orders SET pickup_deadline=LOCALTIMESTAMP+interval '5 minutes' WHERE id="+str(a))
     code=call(path+'/pass',token_a,{})['code']
     call(path+'/pickup',token_a,{'code':'bad'},(409,))
     call(path+'/pickup',token_a,{'code':code})
@@ -210,7 +200,7 @@ try:
     assert detail['state']=='confirming',detail
     call(q+'/confirm',token_b,{'revision':1},(409,))
     call(q+'/confirm',token_b,{'revision':detail['revision']})
-    sql("UPDATE orders SET pickup_deadline=UTC_TIMESTAMP()-INTERVAL 1 MINUTE WHERE id="+waiting)
+    sql("UPDATE orders SET pickup_deadline=LOCALTIMESTAMP-interval '1 minutes' WHERE id="+waiting)
     time.sleep(7)
     assert call(q,token_b)['state']=='expired',call(q,token_b)
     ticket=call(q+'/appeal',token_b,{'message':'review'})['ticket']

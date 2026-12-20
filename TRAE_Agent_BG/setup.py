@@ -9,14 +9,12 @@ if sp.run(['docker','info'],capture_output=True).returncode:
 env=Path('.env')
 existing=env.read_text().splitlines() if env.exists() else []
 with env.open('a') as f:
-    for name in ['VECTOR','ROOT','DB','CACHE']:
+    for name in ['VECTOR','DB','CACHE']:
         key='MR_'+name+'_PASSWORD='
         if not any(row.startswith(key) for row in existing):
             f.write('\n'+key+secrets.token_hex(32)+'\n')
-Path('init').mkdir(exist_ok=True)
-for file in Path('../db/mysql').glob('00*.sql'):
-    shutil.copyfile(file,Path('init')/file.name)
-assert Path('init/003_waitlist_expiry.sql').exists(),'Missing SQL migrations'
+if Path("../MoveRelay.pro").exists():
+    run(sys.executable, "pgclient.py")
 models=Path('models')
 models.mkdir(exist_ok=True)
 for file,checksum in [('onnx/model_quantized.onnx','15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc'),('tokenizer.json','48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26')]:
@@ -30,4 +28,5 @@ if not list(Path('wheels').glob('pg8000*.whl')):
 if not all(list(Path('wheels').glob(n+'-*.whl')) for n in ['onnxruntime','numpy','tokenizers','redis']):
     run(sys.executable,'-m',*'pip download --platform manylinux_2_27_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 --python-version 312 --only-binary=:all: -d wheels --no-deps onnxruntime==1.20.1 tokenizers==0.20.3 numpy==2.1.3 redis==5.2.1'.split())
 run('docker','compose','up','-d','--build','--wait')
+run(sys.executable,'business.py')
 run('curl.exe','-fsS','http://127.0.0.1:18763/health')

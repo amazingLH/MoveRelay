@@ -8,13 +8,13 @@ QHash<QString, QSharedPointer<QWaitCondition>> InventoryCache::flights_;
 
 namespace {
 QByteArray cacheKey(const QString &campus, const QString &date) {
-  return QString("mr:v1:slots:%1:%2").arg(campus, date).toUtf8();
+  return QString("mr:pg:v1:slots:%1:%2").arg(campus, date).toUtf8();
 }
 QByteArray generationKey(const QString &campus, const QString &date) {
-  return QString("mr:v1:gen:slots:%1:%2").arg(campus, date).toUtf8();
+  return QString("mr:pg:v1:gen:slots:%1:%2").arg(campus, date).toUtf8();
 }
 QByteArray lockKey(const QString &campus, const QString &date) {
-  return QString("mr:v1:lock:slots:%1:%2").arg(campus, date).toUtf8();
+  return QString("mr:pg:v1:lock:slots:%1:%2").arg(campus, date).toUtf8();
 }
 QByteArray compact(const O &value) {
   return QJsonDocument(value).toJson(QJsonDocument::Compact);

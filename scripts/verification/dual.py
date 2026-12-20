@@ -1,30 +1,20 @@
 import os
 if os.environ.get("MR_TEMP_DB")!="1":raise SystemExit("Use probe.py with an isolated database")
-"""Exercise relayd_mysql against the isolated development database."""
+"""Exercise relayd_pg against the isolated development database."""
 import concurrent.futures as cf
 import datetime, hashlib, json, os, shutil, socket, subprocess, sys, time, uuid
 
 BASE = 900100
 FIRST = BASE + 1
 LAST = BASE + 100
-DB_HOST = os.environ.get('MOVERELAY_DB_HOST', '127.0.0.1')
-DB_PORT = os.environ.get('MOVERELAY_DB_PORT', '3306')
-DB_NAME = os.environ.get('MOVERELAY_DB_NAME', 'moverelay_dev')
-DB_USER = os.environ.get('MOVERELAY_DB_USER', 'moverelay_app')
-MYSQL = shutil.which('mysql')
-if DB_NAME != 'moverelay_dev' or not MYSQL:
-    raise SystemExit('Requires mysql CLI and MOVERELAY_DB_NAME=moverelay_dev')
+container = os.environ.get('MR_TEST_CONTAINER', '')
+if not container.startswith("mr-check-"):
+    raise SystemExit("Use scripts/verification/probe.py for an isolated PostgreSQL instance")
 
 def sql(statement):
-    env = os.environ.copy()
-    env['MYSQL_PWD'] = os.environ.get('MOVERELAY_DB_PASSWORD', '')
-    result = subprocess.run([MYSQL, '--host=' + DB_HOST, '--port=' + DB_PORT,
-                             '--user=' + DB_USER, '--batch', '--skip-column-names',
-                             '--default-character-set=utf8mb4', '--database=' + DB_NAME,
-                             '-e', statement],
-                            env=env, capture_output=True, text=True)
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip() or 'mysql command failed')
+    result = subprocess.run(['docker','exec','-i',container,'psql','-v','ON_ERROR_STOP=1','-At','-U','postgres','-d','moverelay_dev'],
+                            input=statement.encode(), capture_output=True, check=True)
+    return result.stdout.decode().strip()
 
 def uid():
     return str(uuid.uuid4())
@@ -40,16 +30,16 @@ def read(stream):
 
 def cleanup():
     statements = [
-        "DELETE x FROM outbox x JOIN orders o ON x.aggregate_type='order' AND x.aggregate_id=CAST(o.id AS CHAR) WHERE o.user_id BETWEEN %s AND %s",
+        "DELETE FROM outbox x USING orders o WHERE x.aggregate_type='order' AND x.aggregate_id=CAST(o.id AS text) AND o.user_id BETWEEN %s AND %s",
         "DELETE FROM audit_log WHERE actor_user_id BETWEEN %s AND %s",
         "DELETE FROM idempotency WHERE actor_user_id BETWEEN %s AND %s",
-        "DELETE x FROM notifications x JOIN orders o ON x.order_id=o.id WHERE o.user_id BETWEEN %s AND %s",
-        "DELETE x FROM messages x JOIN orders o ON x.order_id=o.id WHERE o.user_id BETWEEN %s AND %s",
-        "DELETE x FROM credit_ledger x JOIN orders o ON x.order_id=o.id WHERE o.user_id BETWEEN %s AND %s",
-        "DELETE x FROM helpers x JOIN orders o ON x.order_id=o.id WHERE o.user_id BETWEEN %s AND %s",
+        "DELETE FROM notifications x USING orders o WHERE x.order_id=o.id AND o.user_id BETWEEN %s AND %s",
+        "DELETE FROM messages x USING orders o WHERE x.order_id=o.id AND o.user_id BETWEEN %s AND %s",
+        "DELETE FROM credit_ledger x USING orders o WHERE x.order_id=o.id AND o.user_id BETWEEN %s AND %s",
+        "DELETE FROM helpers x USING orders o WHERE x.order_id=o.id AND o.user_id BETWEEN %s AND %s",
         "DELETE FROM waitlist WHERE user_id BETWEEN %s AND %s",
-        "DELETE x FROM cart_slots x JOIN orders o ON x.order_id=o.id WHERE o.user_id BETWEEN %s AND %s",
-        "DELETE x FROM user_slots x JOIN orders o ON x.order_id=o.id WHERE o.user_id BETWEEN %s AND %s",
+        "DELETE FROM cart_slots x USING orders o WHERE x.order_id=o.id AND o.user_id BETWEEN %s AND %s",
+        "DELETE FROM user_slots x USING orders o WHERE x.order_id=o.id AND o.user_id BETWEEN %s AND %s",
         "DELETE FROM orders WHERE user_id BETWEEN %s AND %s",
         "DELETE FROM sessions WHERE user_id BETWEEN %s AND %s",
         "DELETE FROM user_roles WHERE user_id BETWEEN %s AND %s",
@@ -75,7 +65,7 @@ def start():
             return proc
         except OSError:
             if proc.poll() is not None:
-                raise RuntimeError('relayd_mysql exited during startup')
+                raise RuntimeError('relayd_pg exited during startup')
             time.sleep(.04)
     proc.kill()
     raise RuntimeError('startup failed')
@@ -135,11 +125,13 @@ req = {'op': 'book', 'from': 0, 'to': 2,
 tokens = [uid() for _ in range(100)]
 keys = [uid() for _ in tokens]
 cleanup()
+batch=[]
 for index, token in enumerate(tokens):
     user_id = FIRST + index
-    sql("INSERT INTO users(id,login_name,display_name,password_hash) VALUES(%s,'fixture-%s','Fixture %s','fixture-not-a-password')" % (user_id, user_id, user_id))
-    sql("INSERT INTO user_roles(user_id,role_code) VALUES(%s,'student')" % user_id)
-    sql("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES('%s',%s,'%s',DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 1 DAY))" % (uid(), user_id, hashlib.sha256(token.encode()).hexdigest()))
+    batch.append("INSERT INTO users(id,login_name,display_name,password_hash) VALUES(%s,'fixture-%s','Fixture %s','fixture-not-a-password')" % (user_id, user_id, user_id))
+    batch.append("INSERT INTO user_roles(user_id,role_code) VALUES(%s,'student')" % user_id)
+    batch.append("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES('%s',%s,'%s',LOCALTIMESTAMP+interval '1 day')" % (uid(), user_id, hashlib.sha256(token.encode()).hexdigest()))
+sql(';\n'.join(batch))
 
 ports=[port]
 procs=[start()]
@@ -157,6 +149,6 @@ try:
         sock,stream,jobs=connect(tokens[0])
         with sock,stream:
             assert len(jobs)==100 and sorted(x['cart'] for x in jobs)==[0]*97+[1,2,3]
-    print("MySQL x2,100 requests/16 concurrent, 3 booked, 97 queued. RPS %.1f, p50/p95/p99 ms %.1f %.1f %.1f"%(100/duration,times[49],times[94],times[98]))
+    print("PostgreSQL x2,100 requests/16 concurrent, 3 booked, 97 queued. RPS %.1f, p50/p95/p99 ms %.1f %.1f %.1f"%(100/duration,times[49],times[94],times[98]))
 finally:
     for p in procs:p.terminate();p.wait()

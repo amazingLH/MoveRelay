@@ -2,14 +2,23 @@
 
 ## 登录和运行
 
-在 Qt Creator 中打开 MoveRelay.pro，选 Qt 5.14.2 MSVC 2017 x64 和 Release，按 Ctrl+R。源码运行需配置 Python 3、CMake、VS 2019 的 v141 工具集、Qt 和 MySQL 开发库。发布包解压后直接打开 MoveRelay.exe，仍需 Python 3 和已初始化的 Docker 服务。
+在 Qt Creator 打开 MoveRelay.pro，选择 Qt 5.14.2 MSVC 2017 x64 和 Release，按 Ctrl+R。源码运行需要 Python 3、CMake、VS 2019 的 v141 工具集和 Qt。发布包包含服务端和 libpq，仍需 Python 3 和已初始化的 Docker 服务。
 
 启动后可直接填写账号密码。等待下方显示「校园服务已连接」，新用户选择身份、注册成功后点击登录。若连接失败，检查 Docker Desktop 和服务状态后点击「重新连接」。登录后从「用车时刻表」选时段，回到「路线与预约」核对车辆、起终点和用车时长。已预约的格子可带入时间并自动选车，提交时由服务端核验库存。
 
 ## 首次配置与桃桃助手
 
-1. 初次运行在一个固定目录中双击 TRAE_Agent_BG/start.cmd。需要 Docker Desktop、Python 3、curl 和网络。启动器会生成本机 .env，将三份建库脚本复制到 init，准备 Linux 依赖，下载并校验 Xenova/bge-small-zh-v1.5 的量化 ONNX 和分词器。不要公开 .env，保留原文件以便重启后访问原数据卷。源码和压缩包不要各自初始化同名 Compose 分组。
-2. 在 Docker Desktop 展开 trae_agent_bg。mysql 用 orders 卷保存业务数据，redis 缓存库存和检索结果，knowledge-db 用 knowledge 卷保存知识文本和向量，search-api 在 CPU 上编码并检索。浏览 http://127.0.0.1:18763/health 应见 21 条知识和模型名。MySQL、Redis 只映射本机 18764、18765。停止用 docker compose stop，恢复用 docker compose start。删除卷会丢失账户与订单。已有库的结构升级须单独备份和迁移，初始化 SQL 只在空卷运行。
+1. 在固定目录中运行 TRAE_Agent_BG/start.cmd。需要 Docker Desktop、Python 3、curl 和网络。安装程序准备本机 .env、BGE 模型、容器依赖和 PostgreSQL 业务表。源码版通过固定版本的 psycopg-binary 包提取 Windows x64 的 libpq 和依赖。
+
+在 Docker Desktop 展开 trae_agent_bg，共有三个服务。
+
+- knowledge-db 使用 PostgreSQL 16 和 pgvector，同时托管业务库 moverelay_dev 和知识库 relay，映射 127.0.0.1:18766。两库共用 knowledge 卷，备份请分别执行 pg_dump。
+- redis 提供库存与检索缓存，映射 127.0.0.1:18765。库存键以 mr:pg:v1: 开头。最终分配在业务库事务内执行。
+- search-api 负责语义检索。访问 http://127.0.0.1:18763/health 验证状态。
+
+请保管 TRAE_Agent_BG/.env，勿从不同目录重复初始化同一数据卷。日常在 TRAE_Agent_BG 目录执行 docker compose stop 停服，保留数据卷。
+
+2. 本机安装完成后，打开桌面程序。
 3. 打开桌面端注册并登录，账号与订单会保留。管理员需另行授权。
 4. 左下角打开桃桃。问「明天下午有哪些空车」「明天下午两点有车吗」「明天可预约一小时的时段」。客户端读取 /slots 实时库存接口，可命中 Redis。时间按半小时划分，库存不代表个人一定能预约，最终按提交时的冲突检查。复杂时间范围请拆成单个日期和起始时刻。
 5. 问「候补怎么转正」走中文 BGE 编码和 pgvector 余弦检索，按标题与正文词组重排，返回最多三条出处。基础规则位于 search.py，补充知识放在 guide.md，每条以二级标题开头。修改后重跑 start.cmd 更新索引。缓存按知识版本和问题摘要隔离。
@@ -22,10 +31,10 @@
 ## 独立部署
 
 
-1. 用专用 MySQL 8.0.31+ 实例。先备份，确保没有同名业务库。用有建库和迁移权限的账号依次执行 db/mysql/001_init.sql、002_seed.sql、003_waitlist_expiry.sql。002 仅用于新库，已有运营车辆勿重置种子。003 需要建存储过程及触发器权限，迁移期间暂停写入。运行账号仅授予 moverelay_dev 的 SELECT、INSERT、UPDATE、DELETE。
-2. 在进程环境配置 MOVERELAY_DB_HOST、MOVERELAY_DB_PORT、MOVERELAY_DB_NAME、MOVERELAY_DB_USER、MOVERELAY_DB_PASSWORD。Redis 使用 MOVERELAY_REDIS_HOST、MOVERELAY_REDIS_PORT、MOVERELAY_REDIS_PASSWORD。源码附带 Docker Compose 可单独启动 Redis。不要把真实配置加入版本管理。
-3. 启动 relayd_mysql.exe 37842。MOVERELAY_HTTP_PORT、MOVERELAY_WS_PORT 设置独立端口。MOVERELAY_REQUIRE_CODE=1 时取还车必须先生成并提交两分钟有效的单次码，客户端提供凭码按钮。此功能模拟核验，不代替实体车锁。
-4. 通过 Qt Creator 打开 CMakeLists.txt，选择匹配的 MSVC 2019 x64 和 Qt 5.14.2，包含 Widgets、Network、Sql、WebSockets。在 CMake 中指定 MOVERELAY_MYSQL_ROOT 指向含 include 和 lib 的 MySQL 安装目录。生成后检查 relayd_mysql 目标；依赖下载失败时核对 FetchContent 缓存。连接独立服务时请配置 MOVERELAY_API 和 MOVERELAY_EVENTS。缺少插件时确认 platforms/qwindows.dll、Qt5WebSockets.dll、libmysql.dll 及其 SSL 运行库。默认 8080 冲突时同时更改服务和客户端地址。
+1. 使用 PostgreSQL 16，创建独立业务库 moverelay_dev。先备份，再依次执行 db/postgres/001_init.sql、002_seed.sql。以管理角色运行建库脚本，给应用账号授予业务表读写和序列使用权限。TRAE_Agent_BG/business.py 为本地 Docker 环境执行这些步骤。
+2. 在进程环境配置 MOVERELAY_DB_HOST、MOVERELAY_DB_PORT、MOVERELAY_DB_NAME、MOVERELAY_DB_USER、MOVERELAY_DB_PASSWORD。Redis 使用 MOVERELAY_REDIS_HOST、MOVERELAY_REDIS_PORT、MOVERELAY_REDIS_PASSWORD。不要把真实配置加入版本管理。
+3. 启动 relayd_pg.exe 37842。MOVERELAY_HTTP_PORT、MOVERELAY_WS_PORT 设置独立端口。MOVERELAY_REQUIRE_CODE=1 时取还车必须先生成并提交两分钟有效的单次码，客户端提供凭码按钮。此功能模拟核验，不代替实体车锁。
+4. Windows 源码首次配置时先运行 python TRAE_Agent_BG/pgclient.py，再配置 CMake 的 Qt 前缀，生成 Release 版 relayd_pg。确保同目录含 libpq.dll 和对应的 OpenSSL 库。连接外部服务需设置 MOVERELAY_API 和 MOVERELAY_EVENTS。
 5. 本地联调仅绑定回环。外部部署须自行准备域名、有效证书、反向代理和防火墙，限制上传体积和登录速率，禁止记录查询令牌，浏览器同源访问。仅暴露 HTTPS/WSS，不暴露数据库和内部 TCP。先验证 Qt TLS 运行库和证书链；本次没有发布公网服务。
 
 ## 一条可验证的路径
@@ -36,14 +45,14 @@
 
 ~~~mermaid
 flowchart LR
- Qt -->|HTTP + WS| Hub[relayd_mysql]
+ Qt -->|HTTP + WS| Hub[relayd_pg]
  TCP[NDJSON] --> Hub
  Hub --> Pool[有界执行队列]
- Pool --> Repo[MySqlBookingRepository]
+ Pool --> Repo[PgBookingRepository]
  Pool --> Cache[InventoryCache]
  Cache --> Redis
  Cache --> Repo
- Repo --> DB[(MySQL)]
+ Repo --> DB[(PostgreSQL)]
  DB --> Outbox --> Hub
 
 ~~~
@@ -89,7 +98,7 @@ stateDiagram-v2
 sequenceDiagram
  participant C as Qt
  participant S as 服务
- participant D as MySQL
+ participant D as PostgreSQL
  participant R as Redis
  C->>S: 预约或改期
  S->>D: 锁车辆和用户，校验版本与幂等键
@@ -112,6 +121,6 @@ sequenceDiagram
 
 ## 实测范围与边界
 
-本机 Windows Release 版，MySQL 双服务实例、16 路并发共 100 次请求，两端看到 3 单成功、97 单候补。一次采样 84.9 请求/秒，P50、P95、P99 分别为 172.7、253.4、276.0 ms，包含建立连接和获取快照。仅说明本机样本，不外推生产吞吐。Redis 独立进程验证读写、锁持有者校验、进程停止后四次库存查询和重启回填。正式 Qt 客户端自动登录并读取三辆车，REST、NDJSON、WebSocket、取还码、消息、申诉及权限等另由集成用例验证。
+Windows Release 验证中，两个服务实例以 16 路并发提交 100 次同一时段预约，均看到 3 单分配、97 单候补。隔离测试另覆盖注册登录、幂等、改期、取还车、助搬、过期、申诉、事件回放、Redis 不可用时的库存回源及恢复后回填。结果限于本机测试环境。
 
 边界包括固定五站点和三车复盘、单校区、地图为模拟距离、列表最多 1500 条近期记录、状态推送仍有全量快照。近期与历史记录不能替代归档系统。设备状态调整对在途订单采取拒绝并提示处理，管理工具尚不等同于完整运营后台。未经公网安全、跨地区、多分辨率全矩阵和长期运行验收。
