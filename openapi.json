@@ -47,17 +47,18 @@
                 "type": "object",
                 "required": [
                   "loginName",
-                  "password",
-                  "displayName"
+                  "password"
                 ],
                 "properties": {
                   "loginName": {
                     "type": "string"
                   },
                   "password": {
+                    "description": "8–128 个 UTF-8 字节",
                     "type": "string"
                   },
                   "displayName": {
+                    "description": "可选，默认使用账号",
                     "type": "string"
                   },
                   "role": {

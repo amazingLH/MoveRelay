@@ -3,6 +3,7 @@
 #include "desktop/campus.h"
 #include "desktop/theme.h"
 #include "domain/planner.h"
+#include "domain/registration.h"
 #include <QWebSocket>
 #include <QtNetwork>
 #include <QtWidgets>
@@ -675,8 +676,10 @@ public:
     fields->addSpacing(14);
     login = new QLineEdit;
     password = new QLineEdit;
-    login->setPlaceholderText("账号");
-    password->setPlaceholderText("密码");
+    login->setPlaceholderText("账号（3–64 位）");
+    login->setToolTip("支持英文字母、数字、点、下划线和短横线");
+    password->setPlaceholderText("密码（注册时英文或数字至少 8 位）");
+    password->setToolTip("密码长度为 8–128 个 UTF-8 字节");
     password->setEchoMode(QLineEdit::Password);
     for (auto w : {login, password}) {
       fields->addWidget(w);
@@ -693,11 +696,23 @@ public:
         return feedback("正在处理，请稍候");
       if (login->text().trimmed().isEmpty() || password->text().isEmpty())
         return feedback("请填写账号和密码", true);
-      api(reg ? "/users" : "/sessions",
-          {{"loginName", login->text()},
-           {"displayName", login->text()},
-           {"password", password->text()},
-           {"role", role->currentIndex() ? "volunteer" : "student"}},
+      const auto account = login->text().trimmed();
+      O credentials{{"loginName", account}, {"password", password->text()}};
+      if (reg) {
+        const auto invalidAccount = registration::accountError(account);
+        if (!invalidAccount.isEmpty()) {
+          login->setFocus();
+          return feedback(invalidAccount, true);
+        }
+        const auto invalidPassword = registration::passwordError(password->text());
+        if (!invalidPassword.isEmpty()) {
+          password->setFocus();
+          return feedback(invalidPassword, true);
+        }
+        credentials["role"] = role->currentIndex() ? "volunteer" : "student";
+      }
+      login->setText(account);
+      api(reg ? "/users" : "/sessions", credentials,
           [=](O r) {
             if (reg) {
               feedback("注册成功，请使用此账号登录");

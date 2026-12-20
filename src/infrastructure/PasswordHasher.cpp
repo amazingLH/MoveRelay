@@ -1,11 +1,11 @@
 #include "infrastructure/PasswordHasher.h"
+#include "domain/registration.h"
 #include <argon2.h>
 #include <QRandomGenerator>
 
 namespace infrastructure {
 bool PasswordHasher::acceptable(const QString &password) {
-  const auto size = password.toUtf8().size();
-  return size >= 8 && size <= 128;
+  return registration::passwordError(password).isEmpty();
 }
 
 QString PasswordHasher::hash(const QString &password) {

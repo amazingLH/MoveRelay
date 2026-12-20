@@ -23,6 +23,7 @@ def sql(statement):
                             env=env, capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(result.stderr.strip())
+    return result.stdout.strip()
 
 def cleanup():
     users = "(SELECT id FROM users WHERE login_name IN('rest-a','rest-b'))"
@@ -149,6 +150,11 @@ try:
             time.sleep(.05)
     else:
         raise RuntimeError('HTTP startup failed')
+    if os.environ.get('MR_TEMP_DB') == '1':
+        sample = dict(loginName='liu', password='test12', role='student')
+        status, problem = request('POST', '/api/v1/users', sample)
+        assert status == 400 and '密码太短' in problem['error'], (status, problem)
+        assert sql("SELECT COUNT(*) FROM users WHERE login_name='liu'").splitlines()[-1] == '0'
     status, _ = request('POST', '/api/v1/users', {'loginName': 'rest-a', 'displayName': 'Rest A',
                                                   'password': 'rest-a-password', 'role': 'student'})
     assert status == 201
@@ -221,6 +227,16 @@ try:
     assert call('orders/'+x,token_b)['slot']==14
     call('orders/'+x+'/pickup',token_b,{},(409,))
     call('orders/1/device',token_a,{'status':'disabled'},(409,))
+    if os.environ.get('MR_TEMP_DB') == '1':
+        sample['password'] = 'test1234'
+        status, _ = request('POST', '/api/v1/users', sample)
+        assert status == 201, status
+        assert sql("SELECT display_name FROM users WHERE login_name='liu'").splitlines()[-1] == 'liu'
+        status, result = request('POST', '/api/v1/sessions', sample)
+        assert status == 201 and result.get('token')
+        status, result = request('POST', '/api/v1/users', sample)
+        assert status == 409 and '已注册' in result['error']
+        print('Registration validation, persistence, login and duplicate check OK')
     print('Extended API OK')
 finally:
     proc.terminate()

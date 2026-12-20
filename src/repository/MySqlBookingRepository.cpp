@@ -1,6 +1,7 @@
 #include "repository/BookingRepository.h"
 #ifdef MOVERELAY_WITH_AUTH
 #include "infrastructure/PasswordHasher.h"
+#include "domain/registration.h"
 #endif
 #include <utility>
 
@@ -261,15 +262,22 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
     return failure(503, lastError());
   const auto login = request.loginName.trimmed();
   if (request.operation == "register") {
-    static const QRegularExpression loginPattern("^[A-Za-z0-9_.-]{3,64}$");
-    const auto display = request.displayName.trimmed();
-    if (!loginPattern.match(login).hasMatch() || display.isEmpty() ||
-        display.size() > 64 || !PasswordHasher::acceptable(request.password) ||
-        (request.role != "student" && request.role != "volunteer"))
-      return failure(400, "登录名、姓名、密码或角色无效");
+    const auto accountError = registration::accountError(login);
+    if (!accountError.isEmpty())
+      return failure(400, accountError);
+    const auto passwordError = registration::passwordError(request.password);
+    if (!passwordError.isEmpty())
+      return failure(400, passwordError);
+    if (request.role != "student" && request.role != "volunteer")
+      return failure(400, "注册身份仅支持学生或志愿者");
+    auto display = request.displayName.trimmed();
+    if (display.isEmpty())
+      display = login;
+    if (display.size() > 64)
+      return failure(400, "显示名不能超过 64 个字符");
     for (const auto character : display)
       if (character.category() == QChar::Other_Control)
-        return failure(400, "姓名包含无效控制字符");
+        return failure(400, "显示名包含无效控制字符");
     const auto hash = PasswordHasher::hash(request.password);
     if (hash.isEmpty())
       return failure(500, "无法生成密码哈希");
@@ -281,13 +289,13 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
     if (!existing.ok)
       return databaseFailure(existing);
     if (!existing.rows.isEmpty())
-      return failure(409, "登录名已被注册");
+      return failure(409, "该账号已注册，请直接登录");
     const auto inserted = connection_.execute(
         "INSERT INTO users(login_name,display_name,password_hash) "
         "VALUES(?,?,?)",
         {login, display, hash});
     if (!inserted.ok)
-      return inserted.errorCode == 1062 ? failure(409, "登录名已被注册")
+      return inserted.errorCode == 1062 ? failure(409, "该账号已注册，请直接登录")
                                         : databaseFailure(inserted);
     const auto userId = inserted.insertId;
     const auto role = connection_.execute(
@@ -312,7 +320,7 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
   }
   if (request.operation == "login") {
     if (login.isEmpty() || !PasswordHasher::acceptable(request.password))
-      return failure(401, "登录名或密码错误");
+      return failure(401, "账号或密码错误");
     const auto user =
         connection_.execute("SELECT id,display_name,password_hash FROM users "
                             "WHERE login_name=? AND status='active'",
@@ -322,7 +330,7 @@ BookingResult MySqlBookingRepository::authenticate(const AuthRequest &request) {
     if (user.rows.isEmpty() ||
         !PasswordHasher::verify(request.password,
                                 user.rows.first()[2].toString()))
-      return failure(401, "登录名或密码错误");
+      return failure(401, "账号或密码错误");
     const auto userId = user.rows.first()[0].toULongLong();
     const auto token = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto tokenHash =

@@ -57,13 +57,29 @@ inline void toast(QWidget *parent, QString text, bool error = false) {
   label->setObjectName("toast");
   label->setTextFormat(Qt::PlainText);
   label->setText(text);
-  label->setWordWrap(true);
+  label->setWordWrap(false);
   label->setAttribute(Qt::WA_TransparentForMouseEvents);
   label->setStyleSheet(QString("color:white;background:%1;border:none;border-"
                                "radius:10px;padding:12px 22px;font-weight:600;")
                            .arg(error ? "#a53446" : "#143759"));
-  label->setMaximumWidth(qMin(520, host->width() - 28));
-  label->adjustSize();
+  // Measure the styled, unwrapped label including padding before deciding to wrap.
+  label->ensurePolished();
+  const int limit = qMax(1, host->width() - 36);
+  const auto natural = label->sizeHint() + QSize(6, 0);
+  if (natural.width() <= limit) {
+    label->resize(natural);
+  } else {
+    label->setWordWrap(true);
+    int width = limit;
+    const int height = label->heightForWidth(width);
+    // Balance Chinese lines without adding an extra line.
+    for (int w = limit - 12; w >= limit / 2 && w > 80; w -= 12) {
+      if (label->heightForWidth(w) > height)
+        break;
+      width = w;
+    }
+    label->resize(width, height);
+  }
   label->move((host->width() - label->width()) / 2, 18);
   auto opacity = new QGraphicsOpacityEffect(label);
   label->setGraphicsEffect(opacity);
