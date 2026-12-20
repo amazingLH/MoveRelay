@@ -1,4 +1,4 @@
-#include "dispatch.h"
+#include "domain/dispatch.h"
 static bool overlaps(const O &a, const O &b) {
   return a["date"] == b["date"] && a["slot"].toInt() < endSlot(b) &&
          b["slot"].toInt() < endSlot(a);
@@ -10,7 +10,8 @@ int choose(const A &jobs, O req, int ignoreId,
   const auto carts =
       availableCarts.isEmpty() ? QVector<int>{1, 2, 3} : availableCarts;
   for (int cart : carts) {
-    int points = 0;
+    // Prefer a requested vehicle only when the entire interval is available.
+    int points = cart == req["preferredCart"].toInt() ? jobs.size() + 1 : 0;
     bool free = true;
     for (auto v : jobs) {
       auto j = v.toObject();
@@ -116,7 +117,11 @@ QString change(A &jobs, O req, QString who, QStringList &log) {
     if (j.contains("helper") &&
         busy(jobs, changed, j["helper"].toString(), j["id"].toInt()))
       return "助搬成员在目标时段已有安排，原预约未修改";
+    changed["preferredCart"] = req["preferredCart"].toInt();
     int cart = choose(jobs, changed, j["id"].toInt());
+    if (cart < 0 && state == "预约")
+      return "目标区间无车，已保留原单";
+    changed.remove("preferredCart");
     changed["cart"] = qMax(0, cart);
     changed["state"] = cart < 0 ? "候补" : "预约";
     jobs[i] = changed;
@@ -129,8 +134,28 @@ QString change(A &jobs, O req, QString who, QStringList &log) {
       promote(jobs, j, log);
     return {};
   }
-  if (op == "help" && !mine && state == "预约" && j["need"].toBool() &&
-      !j.contains("helper") && !busy(jobs, j, who))
+  if (op == "withdraw" || op == "recruit") {
+    if (!mine || state != "预约" || j.contains("helper"))
+      return "仅发起人可修改未接单的预约，请先让助搬人退出";
+    if (j["need"].toBool() == (op == "recruit"))
+      return "需求状态未改变";
+    j["need"] = op == "recruit";
+  } else if (op == "handoff") {
+    if (!mine || state != "搬运中" || j["verified"].toBool())
+      return "请取车后由本人核实一次";
+    bool ok = false;
+    for (auto v : jobs) {
+      auto prev = v.toObject();
+      if (prev["date"] == j["date"] && prev["cart"] == j["cart"] &&
+          prev["state"] == "完成" && endSlot(prev) == j["slot"].toInt() &&
+          prev["to"] == j["from"])
+        ok = true;
+    }
+    if (!ok)
+      return "需上一时段同车在你的出发地完成归还";
+    j["verified"] = true;
+  } else if (op == "help" && !mine && state == "预约" && j["need"].toBool() &&
+             !j.contains("helper") && !busy(jobs, j, who))
     j["helper"] = who;
   else if (op == "leave" && j["helper"] == who && state == "预约")
     j.remove("helper");
@@ -149,16 +174,23 @@ QString change(A &jobs, O req, QString who, QStringList &log) {
     return "状态已变、时段冲突或无操作权限";
   jobs[i] = j;
   log << label(j) + " · " +
-             (op == "help"    ? "已接助搬"
-              : op == "leave" ? "退出助搬"
-                              : j["state"].toString());
+             (op == "withdraw"  ? "已撤销助搬，保留用车"
+              : op == "recruit" ? "已发布助搬"
+              : op == "handoff" ? "已核实原地交接"
+              : op == "help"    ? "已接助搬"
+              : op == "leave"   ? "退出助搬"
+                                : j["state"].toString());
   if (op == "cancel" && state == "预约")
     promote(jobs, j, log);
   return {};
 }
 A visibleJobs(A jobs, QString who) {
+  QHash<QString, int> queues;
   for (int i = 0; i < jobs.size(); i++) {
     auto j = jobs[i].toObject();
+    if (j["state"] == "候补")
+      j["position"] = ++queues[j["date"].toString() + "/" +
+                               QString::number(j["slot"].toInt())];
     j["mine"] = j.take("owner") == who;
     j["helping"] = j.take("helper") == who;
     j["matched"] = j.contains("limit")

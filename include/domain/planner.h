@@ -1,5 +1,5 @@
 #pragma once
-#include "dispatch.h"
+#include "domain/dispatch.h"
 #include <algorithm>
 #include <array>
 namespace plan {

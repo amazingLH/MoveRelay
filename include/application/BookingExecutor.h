@@ -1,5 +1,5 @@
 #pragma once
-#include "../repository/BookingRepository.h"
+#include "repository/BookingRepository.h"
 #include <QObject>
 #include <QPointer>
 #include <atomic>

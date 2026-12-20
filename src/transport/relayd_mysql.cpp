@@ -1,6 +1,6 @@
-#include "../application/BookingExecutor.h"
-#include "HttpServer.h"
-#include "WsServer.h"
+#include "application/BookingExecutor.h"
+#include "transport/HttpServer.h"
+#include "transport/WsServer.h"
 #include <QtNetwork>
 
 namespace {
@@ -249,11 +249,15 @@ private:
       return;
     }
     static const QHash<QString, QString> mutations{
-        {"start", "pickup"},  {"finish", "return"},   {"help", "help"},
-        {"leave", "leave"},   {"confirm", "confirm"}, {"message", "message"},
-        {"rate", "rate"},     {"read", "read"},       {"device", "device"},
-        {"report", "report"}, {"appeal", "appeal"},   {"resolve", "resolve"},
-        {"pass", "pass"},     {"history", "history"}, {"handoff", "handoff"}};
+        {"start", "pickup"},      {"finish", "return"},
+        {"help", "help"},         {"leave", "leave"},
+        {"confirm", "confirm"},   {"message", "message"},
+        {"rate", "rate"},         {"read", "read"},
+        {"device", "device"},     {"report", "report"},
+        {"appeal", "appeal"},     {"resolve", "resolve"},
+        {"pass", "pass"},         {"history", "history"},
+        {"withdraw", "withdraw"}, {"recruit", "recruit"},
+        {"handoff", "handoff"}};
     if (mutations.contains(operation)) {
       repository::OrderMutation mutation;
       mutation.userId = peers_[socket].userId;

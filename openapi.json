@@ -307,6 +307,7 @@
                   "need": {
                     "type": "boolean"
                   },
+                  "preferredCart": {"type":"integer","minimum":0,"maximum":3,"description":"0 自动分配，1 轻便，2 平板，3 围栏。无空闲时自动改派，候补补位按可用车辆分配。"},
                   "helperLimit": {
                     "type": "integer"
                   },
@@ -398,6 +399,7 @@
                   "need": {
                     "type": "boolean"
                   },
+                  "preferredCart": {"type":"integer","minimum":0,"maximum":3,"description":"0 自动分配，1 轻便，2 平板，3 围栏。无空闲时自动改派，候补补位按可用车辆分配。"},
                   "helperLimit": {
                     "type": "integer"
                   },
@@ -1230,6 +1232,110 @@
                 "type": "object",
                 "properties": {
                   "before": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/withdraw": {
+      "post": {
+        "summary": "撤销助搬并保留用车",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/recruit": {
+      "post": {
+        "summary": "发布助搬",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
                     "type": "integer"
                   }
                 }

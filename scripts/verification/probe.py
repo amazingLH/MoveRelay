@@ -17,7 +17,7 @@ try:
   result=sql(Path('db/mysql/'+f+'.sql').read_bytes())
   if result.returncode:raise RuntimeError(result.stderr)
  os.environ.update(MOVERELAY_DB_PORT=port,MOVERELAY_DB_USER='root',MOVERELAY_DB_PASSWORD='',MOVERELAY_DB_HOST='127.0.0.1',MOVERELAY_DB_NAME='moverelay_dev',MR_TEMP_DB='1',MOVERELAY_DB_ALLOW_EMPTY_PASSWORD='1')
- for script in sys.argv[1:] or ["integration_mysql.py","integration_http.py","scripts/verification/check.py"]:
+ for script in sys.argv[1:] or ["tests/integration/integration_mysql.py","tests/integration/integration_http.py","scripts/verification/check.py"]:
   subprocess.run([sys.executable,script,'build/Release/relayd_mysql.exe'],check=True,timeout=120)
 finally:
  subprocess.run(['mysqladmin','--no-defaults','-h127.0.0.1','-P'+port,'-uroot','shutdown'],timeout=25)

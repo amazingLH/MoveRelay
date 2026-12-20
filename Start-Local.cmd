@@ -1,4 +1,3 @@
 @echo off
 cd /d "%~dp0"
-python local_service.py
-if errorlevel 1 pause
+if exist MoveRelay.exe (start "" MoveRelay.exe) else (start "" dist\MoveRelay.exe)

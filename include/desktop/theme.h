@@ -1,0 +1,202 @@
+#pragma once
+#include <QtWidgets>
+namespace ui {
+class Select : public QComboBox {
+public:
+  explicit Select(QWidget *parent = nullptr) : QComboBox(parent) {
+    auto list = new QListView;
+    list->setFrameShape(QFrame::NoFrame);
+    list->setMouseTracking(true);
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    list->setStyleSheet(
+        "QListView{border:none;border-radius:0;background:white;outline:0;"
+        "padding:0;margin:0;}"
+        "QListView::item{padding:8px "
+        "12px;min-height:21px;border:0;margin:0;border-radius:0;color:#223953;}"
+        "QListView::item:hover{background:#f1f6ff;}"
+        "QListView::item:selected{background:#e2ecff;color:#164bc0;}");
+    setView(list);
+    setItemDelegate(new QStyledItemDelegate(list));
+    setMaxVisibleItems(8);
+    setCursor(Qt::PointingHandCursor);
+  }
+  void showPopup() override {
+    auto popup = qobject_cast<QFrame *>(view()->window());
+    if (popup && popup != window()) {
+      popup->setFrameStyle(QFrame::NoFrame);
+      popup->setObjectName("choiceMenu");
+      popup->setStyleSheet("QFrame#choiceMenu{background:white;border:1px "
+                           "solid #b9cce5;border-radius:0;padding:0;}");
+    }
+    view()->setMinimumWidth(qMax(width(), view()->sizeHintForColumn(0) + 34));
+    QComboBox::showPopup();
+  }
+
+protected:
+  void paintEvent(QPaintEvent *e) override {
+    QComboBox::paintEvent(e);
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(QColor("#59718e"), 1.6, Qt::SolidLine, Qt::RoundCap,
+                  Qt::RoundJoin));
+    p.translate(width() - 16, height() / 2);
+    p.drawPolyline(QPolygon({QPoint(-4, -2), QPoint(0, 2), QPoint(4, -2)}));
+  }
+};
+class OrderRow final : public QStyledItemDelegate {
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  QSize sizeHint(const QStyleOptionViewItem &,
+                 const QModelIndex &) const override {
+    return {200, 78};
+  }
+  void paint(QPainter *p, const QStyleOptionViewItem &o,
+             const QModelIndex &idx) const override {
+    p->save();
+    auto rect = o.rect;
+    auto content = idx.data().toString();
+    bool selected = o.state & QStyle::State_Selected;
+    p->fillRect(rect, QColor(selected                            ? "#ebf2ff"
+                             : o.state & QStyle::State_MouseOver ? "#f6f9ff"
+                                                                 : "#ffffff"));
+    if (selected)
+      p->fillRect(QRect(rect.left(), rect.top() + 8, 4, rect.height() - 16),
+                  QColor("#316ce2"));
+    p->setPen(QColor("#e6edf5"));
+    p->drawLine(rect.bottomLeft() + QPoint(18, 0), rect.bottomRight());
+    QString title = content.section('\n', 0, 0),
+            hint = content.section('\n', 1);
+    auto font = o.font;
+    font.setPixelSize(16);
+    font.setBold(true);
+    p->setFont(font);
+    p->setPen(QColor(selected ? "#1c4aa9" : "#173552"));
+    p->drawText(rect.adjusted(20, 10, -14, -40),
+                Qt::AlignLeft | Qt::AlignVCenter,
+                QFontMetrics(font).elidedText(title, Qt::ElideRight,
+                                              rect.width() - 36));
+    font.setBold(false);
+    font.setPixelSize(14);
+    p->setFont(font);
+    p->setPen(QColor("#536b86"));
+    p->drawText(
+        rect.adjusted(20, 38, -14, -11), Qt::AlignLeft | Qt::AlignVCenter,
+        QFontMetrics(font).elidedText(hint, Qt::ElideRight, rect.width() - 36));
+    p->restore();
+  }
+};
+inline QPixmap symbol(int id, QColor ink, int size = 22) {
+  QPixmap pix(size * 2, size * 2);
+  pix.fill(Qt::transparent);
+  pix.setDevicePixelRatio(2);
+  QPainter p(&pix);
+  p.setRenderHint(QPainter::Antialiasing);
+  p.scale(size / 24., size / 24.);
+  p.setPen(QPen(ink, 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  auto box = [&](int x, int y, int w, int h) {
+    p.drawRoundedRect(QRectF(x, y, w, h), 2, 2);
+  };
+  auto circle = [&](int x, int y, int r) {
+    p.drawEllipse(QPointF(x, y), r, r);
+  };
+  switch (id) {
+  case 0:
+    box(3, 5, 18, 16);
+    p.drawLines(QVector<QLine>{{7, 3, 7, 7},
+                               {17, 3, 17, 7},
+                               {3, 10, 21, 10},
+                               {7, 15, 10, 15},
+                               {14, 15, 17, 15}});
+    break;
+  case 1:
+    box(5, 4, 14, 17);
+    box(9, 2, 6, 4);
+    p.drawLines(QVector<QLine>{{9, 13, 11, 15}, {11, 15, 15, 11}});
+    break;
+  case 2:
+    circle(9, 8, 4);
+    p.drawArc(2, 14, 14, 12, 0, 180 * 16);
+    p.drawArc(13, 4, 7, 8, -75 * 16, 150 * 16);
+    p.drawArc(12, 14, 10, 12, 0, 90 * 16);
+    break;
+  case 3:
+    circle(12, 12, 9);
+    p.drawLine(12, 6, 12, 12);
+    p.drawLine(12, 12, 16, 15);
+    break;
+  case 4:
+    p.drawLines(QVector<QLine>{
+        {4, 20, 21, 20}, {5, 15, 5, 10}, {12, 15, 12, 4}, {19, 15, 19, 7}});
+    break;
+  case 5:
+    circle(12, 12, 9);
+    p.drawLine(12, 11, 12, 16);
+    p.drawPoint(12, 7);
+    break;
+  case 6:
+    p.drawLines(QVector<QLine>{{2, 4, 5, 4},
+                               {5, 4, 8, 16},
+                               {8, 16, 21, 16},
+                               {10, 6, 20, 6},
+                               {20, 6, 20, 12},
+                               {10, 12, 20, 12},
+                               {10, 6, 10, 12}});
+    circle(10, 20, 1);
+    circle(19, 20, 1);
+    break;
+  case 7:
+    p.drawLines(QVector<QLine>{
+        {3, 8, 20, 8}, {16, 4, 20, 8}, {4, 16, 21, 16}, {4, 16, 8, 20}});
+    break;
+  }
+  return pix;
+}
+inline const char *theme = R"(
+ QWidget{font:15px "Microsoft YaHei UI";color:#203551}
+ QWidget#app{background:#f4f7fc}
+ QFrame#side{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #122e55,stop:1 #101f39)}
+ QLabel#brand{font-size:21px;font-weight:700;color:white}
+ QLabel#muted{color:#98b0cd;font-size:13px}
+ QLabel#pageTitle{font-size:23px;font-weight:700;color:#102441}
+ QFrame#panel{background:white;border:1px solid #e3e9f1;border-radius:12px}
+ QTextBrowser,QListWidget{background:white;border:0;outline:0}
+ QLabel#hint{font-size:13px;color:#536b86}
+ QLabel#serviceSummary{color:#526e8d;font-size:14px;padding-left:12px}
+ QFrame#side QPushButton#secondary{color:#d8e6f9;background:transparent;text-align:left;border:0;padding-left:13px}
+ QFrame#side QPushButton#secondary:hover{background:#25436b}
+ QAbstractButton,QComboBox{min-height:21px}
+ QComboBox,QPushButton{background:white;padding:8px 12px;border:1px solid #cfdaeb;border-radius:8px}
+ QComboBox{padding:8px 12px 8px 10px;min-width:48px}
+ QComboBox:on{border-color:#3765dc;background:#edf4ff}
+ QComboBox::item{border:none;outline:none}
+ QTableWidget{border:0;border-radius:0;outline:0}
+
+ QHeaderView{border:0;background:#e9eff7}
+ QAbstractScrollArea::corner{background:transparent}
+ QComboBox::drop-down{width:28px;border:0;background:transparent} QComboBox::down-arrow{image:none;border:none}
+ QComboBox:hover,QComboBox:focus,QPushButton:focus{border:1px solid #4883ef}
+ QComboBox QAbstractItemView{background:white;selection-background-color:#295fcc;selection-color:white}
+ QFrame#panel:hover,QFrame#panel:focus{border:1px solid #b1c8ee} QPushButton:hover{background:#e6edff}
+ QPushButton#primary{background:#245dde;border:1px solid #245dde;color:white;font-weight:600;padding:8px 18px}
+ QPushButton#primary:hover{background:#1749bc}
+ QPushButton#nav{text-align:left;padding:11px 13px;border-radius:9px;background:transparent;border:0;color:#c9d8ee;font-size:15px}
+ QPushButton#nav:hover,QPushButton#nav:focus{background:#203c60}
+ QPushButton#nav:checked{background:#3067df;color:white;font-weight:600}
+ QPushButton:disabled{background:#d9e0ec;color:#657996;border-color:#d9e0ec}
+ QHeaderView::section{background:#203e67;color:#ffffff;font-size:15px;font-weight:600;border:0;padding:13px}
+
+ QListView::item:hover{background:#f2f6ff}
+ QListView::item:selected{background:#e0eeff;color:#1546a9;border-left:3px solid #2b69d9}
+ QTextBrowser{padding:16px}
+ QLineEdit,QPlainTextEdit{background:white;border:1px solid #dae4ef;padding:7px;border-radius:8px}
+ QLineEdit:focus,QPlainTextEdit:focus{border:1px solid #618dea}
+ QListView{border:0;background:white;border-radius:0;padding:0;outline:none}
+ QListView::item{margin:0;padding:13px;border:none;border-radius:0}
+ QPushButton:pressed{background:#c6dafa} QPushButton#primary:pressed{background:#113c9f}
+ QScrollBar:vertical{background:#f4f7fb;width:10px;margin:0}
+ QScrollBar::handle:vertical{background:#b5c4da;border-radius:5px;min-height:26px}
+ QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0}
+ QCheckBox{spacing:7px}
+)";
+} // namespace ui

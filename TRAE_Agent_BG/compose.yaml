@@ -1,0 +1,64 @@
+name: trae_agent_bg
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: moverelay_dev
+      MYSQL_ROOT_PASSWORD: ${MR_ROOT_PASSWORD:?Run start.cmd}
+      MYSQL_USER: mr_local
+      MYSQL_PASSWORD: ${MR_DB_PASSWORD:?Run start.cmd}
+    ports: ["127.0.0.1:18764:3306"]
+    volumes:
+      - orders:/var/lib/mysql
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL","MYSQL_PWD=$$MYSQL_PASSWORD mysql --protocol=tcp -umr_local moverelay_dev -e 'SELECT 1 FROM orders LIMIT 1'"]
+      interval: 5s
+      retries: 30
+    restart: unless-stopped
+  redis:
+    networks: [local]
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${MR_CACHE_PASSWORD:?Run start.cmd}
+    command: ["sh","-c","exec redis-server --save '' --maxmemory 96mb --maxmemory-policy allkeys-lru --requirepass $$REDIS_PASSWORD"]
+    ports: ["127.0.0.1:18765:6379"]
+    healthcheck:
+      test: ["CMD-SHELL","REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep PONG"]
+      interval: 5s
+    restart: unless-stopped
+  knowledge-db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: relay
+      POSTGRES_PASSWORD: ${MR_VECTOR_PASSWORD:?Use start.cmd}
+    volumes:
+      - knowledge:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U postgres -d relay"]
+      interval: 3s
+      retries: 20
+    networks: [private]
+    restart: unless-stopped
+  search-api:
+    build: .
+    environment:
+      CACHE_PASSWORD: ${MR_CACHE_PASSWORD}
+      PGPASSWORD: ${MR_VECTOR_PASSWORD:?Use start.cmd}
+    ports: ["127.0.0.1:18763:8763"]
+    depends_on:
+      knowledge-db:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [private,local]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request;urllib.request.urlopen('http://127.0.0.1:8763/health')"]
+      interval: 4s
+      retries: 12
+networks:
+  private:
+    internal: true
+  local:
+volumes:
+  knowledge:
+  orders:

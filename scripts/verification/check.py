@@ -169,8 +169,17 @@ try:
     subprocess.run([str(__import__("pathlib").Path(sys.argv[1]).resolve().parent/"MoveRelay.exe"),"--online","--test-ui"],cwd="build",check=True,timeout=10)
     day=str(datetime.date.today()+datetime.timedelta(days=1))
     body=dict(date=day,slot=9,to=1,need=True,helperLimit=2,note="A",durationSlots=1,**{'from':0})
-    a=call('orders',token_a,body)['orderId']
+    a=call('orders',token_a,dict(body,preferredCart=3))['orderId']
     path='orders/'+a
+    call(path+'/withdraw',token_b,{},(403,))
+    call(path+'/withdraw',token_a,{})
+    kept=call(path,token_a)
+    assert kept['state']=='booked' and not kept['needHelper'] and int(kept['cartId'])==3
+    call(path+'/helpers',token_b,{},(409,))
+    call(path+'/recruit',token_a,{})
+    call(path+'/helpers',token_b,{})
+    call(path+'/withdraw',token_a,{},(409,))
+    assert request('DELETE','/api/v1/'+path+'/helpers',{},token_b,uid())[0]==200
     call(path+'/helpers',token_b,{})
     call(path+'/message',token_b,{'message':'hello'})
     assert 'hello' in call(path,token_a)['messages'][0]

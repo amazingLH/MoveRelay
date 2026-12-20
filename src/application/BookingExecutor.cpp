@@ -1,6 +1,6 @@
-#include "BookingExecutor.h"
+#include "application/BookingExecutor.h"
 #ifdef MOVERELAY_WITH_REDIS
-#include "InventoryCache.h"
+#include "application/InventoryCache.h"
 #endif
 #include <QMutex>
 #include <QQueue>

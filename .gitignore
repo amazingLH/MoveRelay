@@ -2,5 +2,8 @@ build/
 dist/
 *.sqlite*
 *.user
+*.pro.user*
+/obj_*/
+/bin/
 .env
 .vs/

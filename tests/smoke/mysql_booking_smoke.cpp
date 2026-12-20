@@ -1,5 +1,5 @@
-#include "BookingRepository.h"
-#include "../application/BookingExecutor.h"
+#include "repository/BookingRepository.h"
+#include "application/BookingExecutor.h"
 #include <QtCore>
 #include <limits>
 #include <thread>

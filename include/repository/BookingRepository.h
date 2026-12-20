@@ -1,6 +1,6 @@
 #pragma once
-#include "../infrastructure/MySqlConnection.h"
-#include "dispatch.h"
+#include "infrastructure/MySqlConnection.h"
+#include "domain/dispatch.h"
 
 namespace repository {
 struct BookingRequest {

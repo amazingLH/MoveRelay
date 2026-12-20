@@ -1,6 +1,6 @@
 #pragma once
-#include "../infrastructure/RedisClient.h"
-#include "../repository/BookingRepository.h"
+#include "infrastructure/RedisClient.h"
+#include "repository/BookingRepository.h"
 #include <QHash>
 #include <QMutex>
 #include <QSet>

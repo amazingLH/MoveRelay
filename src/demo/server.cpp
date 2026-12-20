@@ -1,4 +1,4 @@
-#include "dispatch.h"
+#include "domain/dispatch.h"
 #include <QtNetwork>
 #include <QtSql>
 class Hub : public QTcpServer {
@@ -22,10 +22,11 @@ class Hub : public QTcpServer {
     }
     s->write(json(o) + "\n");
   }
-  void snapshot(QTcpSocket *s) {
+  void snapshot(QTcpSocket *s, QString ack = {}) {
     if (peers.value(s).isEmpty())
       return;
-    send(s, {{"jobs", visibleJobs(jobs, peers.value(s))},
+    send(s, {{"ack", ack},
+             {"jobs", visibleJobs(jobs, peers.value(s))},
              {"log", A::fromStringList(log)}});
   }
   void handle(QTcpSocket *s, O r) {
@@ -85,7 +86,7 @@ class Hub : public QTcpServer {
     jobs = next;
     log = updated;
     for (auto p : peers.keys())
-      snapshot(p);
+      snapshot(p, p == s ? key : QString());
   }
 
 public:
@@ -163,7 +164,11 @@ public:
     return true;
   }
 };
+#ifdef MR_IDE
+int runLocalService(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
+#endif
   QCoreApplication app(argc, argv);
   Hub hub;
   if (argc < 3 || !hub.start(app.arguments()[1], app.arguments()[2].toUShort()))

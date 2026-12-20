@@ -1,5 +1,5 @@
 #pragma once
-#include "../application/BookingExecutor.h"
+#include "application/BookingExecutor.h"
 #include <QtWebSockets>
 
 namespace transport {

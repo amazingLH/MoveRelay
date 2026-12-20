@@ -1,6 +1,6 @@
-#include "BookingRepository.h"
+#include "repository/BookingRepository.h"
 #ifdef MOVERELAY_WITH_AUTH
-#include "PasswordHasher.h"
+#include "infrastructure/PasswordHasher.h"
 #endif
 #include <utility>
 
@@ -217,6 +217,7 @@ O BookingRequest::json() const {
           {"slot", slot},
           {"durationSlots", durationSlots},
           {"need", needHelper},
+          {"preferredCart", extras["preferredCart"].toInt()},
           {"helperLimit", extras["helperLimit"].toInt(1)},
           {"note", extras["note"].toString()},
           {"confirm", extras["confirm"].toBool()},
@@ -1022,9 +1023,9 @@ BookingResult MySqlBookingRepository::cancel(const OrderMutation &request) {
 
 BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
   static const QSet<QString> supported{
-      "pickup", "return",  "help",    "leave", "confirm",
-      "rate",   "handoff", "message", "read",  "device",
-      "report", "appeal",  "resolve", "pass",  "history"};
+      "pickup",  "return", "help",    "leave",   "confirm", "withdraw",
+      "recruit", "rate",   "handoff", "message", "read",    "device",
+      "report",  "appeal", "resolve", "pass",    "history"};
   if (!supported.contains(request.operation))
     return failure(400, "不支持的订单操作");
   if (!connection_.isOpen() && !open())
@@ -1244,6 +1245,20 @@ BookingResult MySqlBookingRepository::mutate(const OrderMutation &request) {
     if (!accepted.ok || !accepted.affectedRows)
       return failure(409, "确认已超时");
     newState = "booked";
+  } else if (request.operation == "withdraw" ||
+             request.operation == "recruit") {
+    if (owner != request.userId)
+      return failure(403, "只有订单发起人可更改招募");
+    if (oldState != "booked")
+      return failure(409, "仅未取车的已分配订单可修改招募");
+    auto changed = connection_.execute(
+        "UPDATE orders SET need_helper=? WHERE id=? AND NOT EXISTS(SELECT 1 "
+        "FROM helpers WHERE order_id=? AND state='joined')",
+        {request.operation == "recruit", request.orderId, request.orderId});
+    if (!changed.ok)
+      return databaseFailure(changed);
+    if (!changed.affectedRows)
+      return failure(409, "请检查招募状态，已有成员时需对方先退出");
   } else if (request.operation == "handoff") {
     if (owner != request.userId || oldState != "picked_up")
       return failure(403, "仅取车后可核实交接");

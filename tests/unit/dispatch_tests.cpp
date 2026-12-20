@@ -1,8 +1,8 @@
-#include "planner.h"
+#include "domain/planner.h"
 #include <cstdio>
 #define CHECK(x)                                                               \
   if (!(x)) {                                                                  \
-    std::fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #x);     \
+    std::fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #x);       \
     return 1;                                                                  \
   }
 int main() {
@@ -14,6 +14,14 @@ int main() {
       {"to", 1},
       {"slot", 2},
       {"need", true}};
+  O pref = b;
+  pref["preferredCart"] = 3;
+  CHECK(choose({}, pref) == 3)
+  CHECK(choose({}, pref, -1, {1, 2}) == 1)
+  O occupied = b;
+  occupied["cart"] = 3;
+  occupied["state"] = "预约";
+  CHECK(choose(A{occupied}, pref) == 1)
   for (auto who : {"a", "b", "c", "d", "e"}) {
     CHECK(change(a, b, who, log).isEmpty())
   }
@@ -22,11 +30,19 @@ int main() {
   auto act = [&](QString op, int id, QString who) {
     return change(a, {{"op", op}, {"id", id}}, who, log).isEmpty();
   };
+  CHECK(!act("withdraw", 1, "z"))
+  CHECK(act("withdraw", 1, "a"))
+  CHECK(a[0].toObject()["cart"] == 1 && a[0].toObject()["state"] == "预约")
+  CHECK(!act("help", 1, "z"))
+  CHECK(act("recruit", 1, "a"))
+  CHECK(visibleJobs(a, "d").at(3).toObject()["position"] == 1)
+  CHECK(visibleJobs(a, "e").at(4).toObject()["position"] == 2)
   CHECK(!act("cancel", 1, "z"))
   CHECK(act("cancel", 2, "b"))
   CHECK(a[3].toObject()["cart"] == 2 && a[4].toObject()["cart"] == 0)
   CHECK(!act("help", 1, "d"))
   CHECK(act("help", 1, "f"))
+  CHECK(!act("withdraw", 1, "a"))
   CHECK(!act("help", 1, "g"))
   CHECK(act("leave", 1, "f"))
   CHECK(!visibleJobs(a, "a").first().toObject().contains("owner"))
@@ -81,7 +97,9 @@ int main() {
   CHECK(multi[0].toObject()["state"] == "预约")
   original = multi[0].toObject();
   CHECK(!change(multi,
-                {{"op", "reschedule"}, {"id", 1}, {"slot", 19},
+                {{"op", "reschedule"},
+                 {"id", 1},
+                 {"slot", 19},
                  {"durationSlots", 2}},
                 "long", log)
              .isEmpty())
@@ -91,8 +109,7 @@ int main() {
   auto matchedBook = longBook;
   matchedBook["need"] = true;
   CHECK(change(matched, matchedBook, "owner", log).isEmpty())
-  CHECK(change(matched, {{"op", "help"}, {"id", 1}}, "helper", log)
-            .isEmpty())
+  CHECK(change(matched, {{"op", "help"}, {"id", 1}}, "helper", log).isEmpty())
   auto helperBooking = longBook;
   helperBooking["slot"] = 8;
   helperBooking["durationSlots"] = 1;
@@ -145,8 +162,7 @@ int main() {
   CHECK(queue[6].toObject()["state"] == "候补" &&
         queue[7].toObject()["state"] == "候补")
   int logSize = log.size();
-  CHECK(change(queue, {{"op", "cancel"}, {"id", 1}}, "first-0", log)
-            .isEmpty())
+  CHECK(change(queue, {{"op", "cancel"}, {"id", 1}}, "first-0", log).isEmpty())
   CHECK(queue[6].toObject()["state"] == "候补")
   CHECK(queue[7].toObject()["state"] == "预约" &&
         queue[7].toObject()["cart"] == 1)
@@ -182,4 +198,19 @@ int main() {
   CHECK(spanningReport.count == 2 && spanningReport.actual == 1 &&
         spanningReport.optimal == 1)
   CHECK(plan::solve({}, "x").best.size() == 20)
+  A hand;
+  auto first = b;
+  first["from"] = 0;
+  first["to"] = 1;
+  first["slot"] = 1;
+  CHECK(change(hand, first, "x", log).isEmpty())
+  first["from"] = 1;
+  first["to"] = 2;
+  first["slot"] = 2;
+  CHECK(change(hand, first, "y", log).isEmpty())
+  CHECK(change(hand, {{"id", 1}, {"op", "start"}}, "x", log).isEmpty())
+  CHECK(change(hand, {{"id", 1}, {"op", "finish"}}, "x", log).isEmpty())
+  CHECK(change(hand, {{"id", 2}, {"op", "start"}}, "y", log).isEmpty())
+  CHECK(change(hand, {{"id", 2}, {"op", "handoff"}}, "y", log).isEmpty())
+  CHECK(!change(hand, {{"id", 2}, {"op", "handoff"}}, "y", log).isEmpty())
 }

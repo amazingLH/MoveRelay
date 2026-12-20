@@ -1,4 +1,4 @@
-#include "HttpServer.h"
+#include "transport/HttpServer.h"
 
 namespace transport {
 namespace {
@@ -291,7 +291,8 @@ void HttpServer::route(QTcpSocket *socket, const Request &request) {
         static const QRegularExpression orderRoute(
             "^/api/v1/orders/(\\d+)(?:/"
             "(cancel|pickup|return|helpers|reschedule|confirm|message|rate|"
-            "handoff|read|device|report|appeal|resolve|pass|history))?$");
+            "withdraw|recruit|handoff|read|device|report|appeal|resolve|pass|"
+            "history))?$");
         const auto match = orderRoute.match(path);
         if (!match.hasMatch())
           return respondError(guarded, 404, "接口不存在", operationId);
@@ -337,10 +338,10 @@ void HttpServer::route(QTcpSocket *socket, const Request &request) {
           return;
         }
         if ((action == "pickup" || action == "return" || action == "confirm" ||
-             action == "message" || action == "rate" || action == "handoff" ||
-             action == "read" || action == "device" || action == "report" ||
-             action == "appeal" || action == "resolve" || action == "pass" ||
-             action == "history") &&
+             action == "message" || action == "rate" || action == "withdraw" ||
+             action == "recruit" || action == "handoff" || action == "read" ||
+             action == "device" || action == "report" || action == "appeal" ||
+             action == "resolve" || action == "pass" || action == "history") &&
             request.method == "POST") {
           mutation.operation = action;
           if (!executor_.submitMutation(mutation, this, callback))

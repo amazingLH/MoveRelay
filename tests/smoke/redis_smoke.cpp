@@ -1,4 +1,4 @@
-#include "RedisClient.h"
+#include "infrastructure/RedisClient.h"
 #include <QtCore>
 
 int main(int argc, char **argv) {

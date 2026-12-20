@@ -1,4 +1,4 @@
-#include "MySqlConnection.h"
+#include "infrastructure/MySqlConnection.h"
 #include <QtCore>
 
 int main(int argc, char **argv) {

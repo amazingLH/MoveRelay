@@ -1,4 +1,4 @@
-#include "MySqlConnection.h"
+#include "infrastructure/MySqlConnection.h"
 #include <mysql.h>
 #include <mutex>
 #include <vector>
