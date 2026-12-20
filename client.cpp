@@ -1,3 +1,4 @@
+#include "desk.h"
 #include "planner.h"
 #include "theme.h"
 #include <QtNetwork>
@@ -17,7 +18,7 @@ class Window : public QWidget {
   QSettings settings{"MoveRelay", "Profiles"};
   QStackedWidget tabs;
   QPushButton *submit = nullptr;
-  ui::Select profile, day, source, dest, slot;
+  ui::Select profile, day, source, dest, slot, duration;
   QCheckBox need{"希望有人帮搬"};
   QLabel status, tip;
   QVector<QLabel *> cards;
@@ -44,6 +45,7 @@ class Window : public QWidget {
             {"to", dest.currentIndex()},
             {"date", day.currentData().toString()},
             {"slot", slot.currentIndex()},
+            {"durationSlots", duration.currentIndex() + 1},
             {"need", need.isChecked()}};
   }
   void refresh() {
@@ -57,11 +59,12 @@ class Window : public QWidget {
       O j = v.toObject();
       if (j["date"] != date || j["state"] == "取消")
         continue;
-      int c = j["cart"].toInt(), s = j["slot"].toInt();
-      if (c < 0 || c > 3 || s < 0 || s >= 20)
+      int c = j["cart"].toInt(), s = j["slot"].toInt(), end = endSlot(j);
+      if (c < 0 || c > 3 || s < 0 || end > 20)
         continue;
       if (c) {
-        grid[s][c - 1] = j;
+        for (int k = s; k < end; k++)
+          grid[k][c - 1] = j;
         total++;
       } else
         wait++;
@@ -96,24 +99,30 @@ class Window : public QWidget {
     for (int i = 0; i < 20; i++) {
       auto time = new QTableWidgetItem(timeAt(i) + " – " + timeAt(i + 1));
       time->setTextAlignment(Qt::AlignCenter);
-      bool selected = i == slot.currentIndex();
+      bool selected = i >= slot.currentIndex() &&
+                      i < slot.currentIndex() + duration.currentIndex() + 1;
       time->setBackground(QColor(selected ? "#295ed7" : "#f7f9fc"));
       time->setForeground(QColor(selected ? "#ffffff" : "#415672"));
       board.setItem(i, 0, time);
       for (int c = 0; c < 3; c++) {
         auto j = grid[i][c];
         bool linked = !j.empty() && i > 0 && !grid[i - 1][c].empty() &&
+                      grid[i - 1][c]["id"] != j["id"] &&
                       grid[i - 1][c]["to"] == j["from"];
+        bool continued = !j.empty() && i > 0 && !grid[i - 1][c].empty() &&
+                         grid[i - 1][c]["id"] == j["id"];
         if (linked)
           relay++;
         bool past = QDateTime(QDate::fromString(date, Qt::ISODate),
                               QTime(8, 0).addSecs(i * 1800)) <=
                     QDateTime::currentDateTime();
-        QString t = j.empty() ? (past ? "已过期" : "＋   可约")
-                              : places()[j["from"].toInt()] + " → " +
-                                    places()[j["to"].toInt()] +
-                                    (linked ? "  · 接力"
-                                            : "  · " + j["state"].toString());
+        QString t = j.empty()
+                        ? (past ? "已过期" : "＋   可约")
+                        : places()[j["from"].toInt()] + " → " +
+                              places()[j["to"].toInt()] +
+                              (linked      ? "  · 接力"
+                               : continued ? "  · 连续用车"
+                                           : "  · " + j["state"].toString());
         auto it = new QTableWidgetItem(t);
         it->setTextAlignment(Qt::AlignCenter);
         it->setBackground(QColor(j.empty() ? (selected ? "#edf3ff"
@@ -144,7 +153,7 @@ class Window : public QWidget {
     else if (c < 0) {
       for (int d = 1; d < 20; d++) {
         int k = slot.currentIndex() + d;
-        if (k >= 20)
+        if (k + duration.currentIndex() + 1 > 20)
           break;
         r["slot"] = k;
         if (choose(jobs, r) > 0) {
@@ -153,14 +162,16 @@ class Window : public QWidget {
         }
       }
     }
-    bool valid = source.currentIndex() != dest.currentIndex() &&
+    bool withinDay = slot.currentIndex() + duration.currentIndex() + 1 <= 20;
+    bool valid = withinDay && source.currentIndex() != dest.currentIndex() &&
                  QDateTime(QDate::fromString(date, Qt::ISODate),
                            QTime(8, 0).addSecs(1800 * slot.currentIndex())) >
                      QDateTime::currentDateTime();
     submit->setEnabled(valid);
     submit->setText(c < 0 ? "加入候补" : "提交预约");
     if (!valid && source.currentIndex() != dest.currentIndex())
-      msg = "该时段已过，请选择其他时段";
+      msg = withinDay ? "该时段已过，请选择其他时段"
+                      : "连续时长超出 18:00 营业时间";
     tip.setStyleSheet(valid && c > 0 ? "color:#12785e;font-size:13px"
                                      : "color:#ab5517;font-size:13px");
     tip.setText(msg);
@@ -173,7 +184,10 @@ class Window : public QWidget {
               " 次</b>　<font color='#2563dc'>" + QString("▰").repeated(n) +
               "</font></p>";
     };
-    bar("按订单先后依次使用低车号", stats.baseline);
+    if (stats.baselineFeasible)
+      bar("按订单先后依次使用低车号", stats.baseline);
+    else
+      html += "<p>按订单先后依次使用低车号　<b>无法完整分配</b></p>";
     bar("实际排班", stats.actual);
     bar("全天重排的理论上限", stats.optimal);
     html += "<p>"
@@ -235,6 +249,49 @@ class Window : public QWidget {
       if (shot)
         QTimer::singleShot(100, this, [this] {
           auto last = jobs.last().toObject();
+          if (QCoreApplication::arguments().contains("--tour")) {
+            auto frame = [this](int n, int page, QString comment) {
+              findChild<QButtonGroup *>("navigation")->button(page)->click();
+              layout()->activate();
+              tabs.currentWidget()->layout()->activate();
+              auto pix = grab();
+              QPainter painter(&pix);
+              painter.fillRect(0, height() - 59, width(), 59,
+                               QColor("#102441"));
+              painter.setPen(Qt::white);
+              painter.setFont(QFont("Microsoft YaHei", 14));
+              painter.drawText(QRect(15, height() - 58, width() - 30, 56),
+                               Qt::AlignCenter,
+                               QString("%1   /   ").arg(n + 1) + comment);
+              painter.end();
+              pix.save(QString("tour%1.png").arg(n, 2, 10, QChar('0')));
+            };
+            if (stage == 0) {
+              frame(0, 0, "搬搭子    三辆推车，如何让大家少跑一趟？");
+              frame(1, 6, "先看校园路线，推车模式自动绕开台阶");
+              frame(2, 0, "明天 09:00 车辆已经约满，小林选择加入候补");
+            }
+            if (stage == 1)
+              frame(3, 1, "小林进入候补队列，暂时没有占用车辆");
+            if (stage == 2)
+              frame(4, 1, "切换到阿禾，取消 09:00 的预约");
+            if (stage == 3)
+              frame(5, 3, "释放的车位自动转给排在首位的同学");
+            if (stage == 4)
+              frame(6, 1, "切回小林，原候补订单已经分配到车辆");
+            if (stage == 5)
+              frame(7, 1, "小林取车，订单进入搬运中");
+            if (stage == 6) {
+              frame(8, 1, "完成搬运后归还推车");
+              frame(9, 2, "在互助广场查看另一时段的助搬请求");
+            }
+            if (stage == 7) {
+              frame(10, 2, "加入第 3 单，一起从快递站搬到竹园宿舍");
+              frame(11, 3, "从动态记录追踪取还和补位过程");
+              frame(12, 4, "对比按车号分配、实际排班和全天最优排班");
+              frame(13, 0, "绿色接力表示下一个人可以在上一趟终点取车");
+            }
+          }
           switch (stage++) {
           case 0:
             for (int k = 5; k >= 0; --k) {
@@ -417,9 +474,12 @@ public:
     for (int i = 0; i < 20; i++)
       slot.addItem(timeAt(i) + " – " + timeAt(i + 1));
     slot.setCurrentIndex(2);
+    for (int i = 1; i <= 4; i++)
+      duration.addItem(QString("%1 分钟").arg(i * 30));
     field(&source, "出发地");
     field(&dest, "目的地");
-    field(&slot, "用车时段");
+    field(&slot, "开始时段");
+    field(&duration, "连续时长");
     form->addSpacing(8);
     form->addWidget(&need, 0, Qt::AlignBottom);
     need.setMinimumHeight(39);
@@ -472,6 +532,15 @@ public:
         action("取车", "start");
         action("归还", "finish");
         action("取消预约 / 候补", "cancel");
+        btn(actions, "改期为当前选择", [this, list] {
+          if (!list->currentItem() ||
+              !list->currentItem()->data(Qt::UserRole).isValid())
+            return status.setText("请先选择一条记录");
+          auto changed = request();
+          changed["op"] = "reschedule";
+          changed["id"] = list->currentItem()->data(Qt::UserRole).toInt();
+          send(changed);
+        });
       } else {
         action("我来帮忙", "help");
         action("退出助搬", "leave");
@@ -495,6 +564,28 @@ public:
     });
     page("调度复盘")->addWidget(&review);
     auto guide = page("使用指南");
+    auto campus = page("校园路线");
+    auto view = new Campus;
+    campus->addWidget(
+        new QLabel("依次点击出发地和目的地，路线将自动同步预约表单。"));
+    campus->addWidget(view, 1);
+    auto avoid = new QCheckBox("推车模式 · 避开台阶");
+    avoid->setChecked(true);
+    campus->addWidget(avoid);
+    connect(avoid, &QCheckBox::toggled, view, [view](bool b) {
+      view->avoid = b;
+      view->update();
+    });
+    view->changed = [this](int a, int b) {
+      source.setCurrentIndex(a);
+      dest.setCurrentIndex(b);
+    };
+    auto online = new QPushButton("登录校园服务");
+    nav->addWidget(online);
+    connect(online, &QPushButton::clicked, this, [] {
+      QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                              QStringList{"--online"});
+    });
     nav->addStretch();
     auto foot = new QLabel("   08:00  –  18:00     /     每天");
     foot->setObjectName("muted");
@@ -512,9 +603,11 @@ public:
         "查看绿色接力车次。前一位的终点就是下一位的起点，双方可以原地交接。</"
         "p><h3>范围</"
         "h3><p>"
-        "本机原型，五个身份仅用于体验。每单固定半小时，地点为示意。系统提示交接"
+        "本机原型，五个身份仅用于体验。每单可选连续 30–120 分钟，地点为示意。"
+        "改期在上方表单选择目标后，从我的预约提交；失败会保留原预约。系统提示交"
+        "接"
         "机会，不验证实际到场。动态记录不含身份凭据。</p>");
-    for (auto combo : {&day, &slot, &source, &dest})
+    for (auto combo : {&day, &slot, &duration, &source, &dest})
       connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
               [this] { refresh(); });
     tabs.setEnabled(false);
@@ -577,7 +670,21 @@ int main(int argc, char **argv) {
   QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
   QApplication app(argc, argv);
   app.setStyle("Fusion");
-  bool shot = app.arguments().contains("--shot");
+  if (app.arguments().contains("--online") ||
+      app.arguments().contains("--online-shot")) {
+    Desk desk;
+    if (app.arguments().contains("--test-ui"))
+      desk.setAttribute(Qt::WA_DontShowOnScreen);
+    if (app.arguments().contains("--online-shot")) {
+      desk.setAttribute(Qt::WA_DontShowOnScreen);
+      QTimer::singleShot(
+          400, [&] { app.exit(desk.grab().save("login.png") ? 0 : 1); });
+    }
+    desk.show();
+    return app.exec();
+  }
+  bool shot =
+      app.arguments().contains("--shot") || app.arguments().contains("--tour");
   Window w(shot || app.arguments().contains("--demo"), shot);
   if (shot)
     w.setAttribute(Qt::WA_DontShowOnScreen);

@@ -1,20 +1,28 @@
 #include "dispatch.h"
-int choose(const A &jobs, O req) {
+static bool overlaps(const O &a, const O &b) {
+  return a["date"] == b["date"] && a["slot"].toInt() < endSlot(b) &&
+         b["slot"].toInt() < endSlot(a);
+}
+static bool active(const O &j) { return j["state"].toString() != "取消"; }
+int choose(const A &jobs, O req, int ignoreId,
+           const QVector<int> &availableCarts) {
   int best = -1, score = -1;
-  for (int cart = 1; cart <= 3; cart++) {
+  const auto carts =
+      availableCarts.isEmpty() ? QVector<int>{1, 2, 3} : availableCarts;
+  for (int cart : carts) {
     int points = 0;
     bool free = true;
     for (auto v : jobs) {
       auto j = v.toObject();
-      if (j["cart"] != cart || j["state"] == "取消" || j["date"] != req["date"])
+      if (j["id"].toInt() == ignoreId || j["cart"] != cart || !active(j) ||
+          j["date"] != req["date"])
         continue;
-      int delta = j["slot"].toInt() - req["slot"].toInt();
-      if (delta == 0) {
+      if (overlaps(j, req)) {
         free = false;
         break;
       }
-      if ((delta == -1 && j["to"] == req["from"]) ||
-          (delta == 1 && j["from"] == req["to"]))
+      if ((endSlot(j) == req["slot"].toInt() && j["to"] == req["from"]) ||
+          (j["slot"].toInt() == endSlot(req) && j["from"] == req["to"]))
         points++;
     }
     if (free && points > score) {
@@ -24,28 +32,50 @@ int choose(const A &jobs, O req) {
   }
   return best;
 }
-static bool busy(A jobs, O req, QString who) {
+static bool busy(const A &jobs, const O &req, const QString &who,
+                 int ignoreId = -1) {
   for (auto v : jobs) {
     auto j = v.toObject();
-    if (j["date"] == req["date"] && j["slot"] == req["slot"] &&
-        j["state"] != "取消" && (j["owner"] == who || j["helper"] == who))
+    if (j["id"].toInt() != ignoreId && active(j) && overlaps(j, req) &&
+        (j["owner"] == who || j["helper"] == who))
       return true;
   }
   return false;
 }
+QString validateBooking(const O &req, const QDateTime &now) {
+  int f = req["from"].toInt(-1), t = req["to"].toInt(-1),
+      s = req["slot"].toInt(-1), duration = req["durationSlots"].toInt(1);
+  auto date = QDate::fromString(req["date"].toString(), Qt::ISODate);
+  if (f < 0 || f >= 5 || t < 0 || t >= 5 || f == t || s < 0 || s >= 20 ||
+      duration < 1 || s + duration > 20 || !date.isValid() ||
+      date.toString(Qt::ISODate) != req["date"].toString() ||
+      date < now.date() || date > now.date().addDays(7) ||
+      QDateTime(date, QTime(8, 0).addSecs(1800 * s), now.timeSpec()) <= now)
+    return "路线、连续时长无效或预约时段已过";
+  return {};
+}
+static void promote(A &jobs, const O &released, QStringList &log) {
+  for (int n = 0; n < jobs.size(); n++) {
+    O p = jobs[n].toObject();
+    if (p["state"] != "候补" || !overlaps(p, released))
+      continue;
+    int cart = choose(jobs, p, p["id"].toInt());
+    if (cart < 0) {
+      log << label(p) + " · 候补跳过：完整区间仍无同一车辆";
+      continue;
+    }
+    p["cart"] = cart;
+    p["state"] = "预约";
+    jobs[n] = p;
+    log << label(p) + " · 候补转正";
+  }
+}
 QString change(A &jobs, O req, QString who, QStringList &log) {
   QString op = req["op"].toString();
   if (op == "book") {
-    int f = req["from"].toInt(-1), t = req["to"].toInt(-1),
-        s = req["slot"].toInt(-1);
-    auto date = QDate::fromString(req["date"].toString(), Qt::ISODate);
-    if (f < 0 || f >= 5 || t < 0 || t >= 5 || f == t || s < 0 || s >= 20 ||
-        !date.isValid() ||
-        date.toString(Qt::ISODate) != req["date"].toString() ||
-        date < QDate::currentDate() || date > QDate::currentDate().addDays(7) ||
-        QDateTime(date, QTime(8, 0).addSecs(1800 * s)) <=
-            QDateTime::currentDateTime())
-      return "路线无效或预约时段已过";
+    QString error = validateBooking(req);
+    if (!error.isEmpty())
+      return error;
     if (busy(jobs, req, who))
       return "你在该时段已有安排";
     if (jobs.size() >= 1500)
@@ -53,9 +83,10 @@ QString change(A &jobs, O req, QString who, QStringList &log) {
     int c = choose(jobs, req);
     O j{{"id", jobs.size() + 1},
         {"date", req["date"]},
-        {"from", f},
-        {"to", t},
-        {"slot", s},
+        {"from", req["from"]},
+        {"to", req["to"]},
+        {"slot", req["slot"]},
+        {"durationSlots", req["durationSlots"].toInt(1)},
         {"owner", who},
         {"need", req["need"].toBool()},
         {"state", c < 0 ? "候补" : "预约"},
@@ -70,6 +101,34 @@ QString change(A &jobs, O req, QString who, QStringList &log) {
   O j = jobs[i].toObject();
   QString state = j["state"].toString();
   bool mine = j["owner"] == who;
+  if (op == "reschedule") {
+    if (!mine || (state != "预约" && state != "候补"))
+      return "当前订单不能改期";
+    O changed = j;
+    for (auto key : {"date", "from", "to", "slot", "durationSlots"})
+      if (req.contains(key))
+        changed[key] = req[key];
+    QString error = validateBooking(changed);
+    if (!error.isEmpty())
+      return error + "，原预约未修改";
+    if (busy(jobs, changed, who, j["id"].toInt()))
+      return "你在目标时段已有安排，原预约未修改";
+    if (j.contains("helper") &&
+        busy(jobs, changed, j["helper"].toString(), j["id"].toInt()))
+      return "助搬成员在目标时段已有安排，原预约未修改";
+    int cart = choose(jobs, changed, j["id"].toInt());
+    changed["cart"] = qMax(0, cart);
+    changed["state"] = cart < 0 ? "候补" : "预约";
+    jobs[i] = changed;
+    log << label(changed) + " · 改期" + changed["state"].toString();
+    bool released =
+        state == "预约" && j["cart"].toInt() > 0 &&
+        (j["date"] != changed["date"] || j["slot"] != changed["slot"] ||
+         slotCount(j) != slotCount(changed) || j["cart"] != changed["cart"]);
+    if (released)
+      promote(jobs, j, log);
+    return {};
+  }
   if (op == "help" && !mine && state == "预约" && j["need"].toBool() &&
       !j.contains("helper") && !busy(jobs, j, who))
     j["helper"] = who;
@@ -93,19 +152,8 @@ QString change(A &jobs, O req, QString who, QStringList &log) {
              (op == "help"    ? "已接助搬"
               : op == "leave" ? "退出助搬"
                               : j["state"].toString());
-  if (op == "cancel" && state == "预约") {
-    for (int n = 0; n < jobs.size(); n++) {
-      O p = jobs[n].toObject();
-      if (p["date"] == j["date"] && p["slot"] == j["slot"] &&
-          p["state"] == "候补") {
-        p["cart"] = j["cart"];
-        p["state"] = "预约";
-        jobs[n] = p;
-        log << label(p) + " · 候补转正";
-        break;
-      }
-    }
-  }
+  if (op == "cancel" && state == "预约")
+    promote(jobs, j, log);
   return {};
 }
 A visibleJobs(A jobs, QString who) {
@@ -113,7 +161,9 @@ A visibleJobs(A jobs, QString who) {
     auto j = jobs[i].toObject();
     j["mine"] = j.take("owner") == who;
     j["helping"] = j.take("helper") == who;
-    j["matched"] = jobs[i].toObject().contains("helper");
+    j["matched"] = j.contains("limit")
+                       ? j["count"].toInt() >= j["limit"].toInt()
+                       : jobs[i].toObject().contains("helper");
     jobs[i] = j;
   }
   return jobs;

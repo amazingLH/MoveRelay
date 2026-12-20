@@ -1,0 +1,1243 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "MoveRelay",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080/api/v1"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "session": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  },
+  "security": [
+    {
+      "session": []
+    }
+  ],
+  "paths": {
+    "/users": {
+      "post": {
+        "summary": "注册",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "loginName",
+                  "password",
+                  "displayName"
+                ],
+                "properties": {
+                  "loginName": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  },
+                  "displayName": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions": {
+      "post": {
+        "summary": "登录",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "loginName",
+                  "password"
+                ],
+                "properties": {
+                  "loginName": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/current": {
+      "delete": {
+        "summary": "退出",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/slots": {
+      "get": {
+        "summary": "slots",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "security": []
+      }
+    },
+    "/dashboard": {
+      "get": {
+        "summary": "dashboard",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/notifications": {
+      "get": {
+        "summary": "notifications",
+        "parameters": [
+          {
+            "name": "beforeId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/events": {
+      "get": {
+        "summary": "events",
+        "parameters": [
+          {
+            "name": "lastEventId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/orders/{id}": {
+      "get": {
+        "summary": "orders/{id}",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/orders": {
+      "post": {
+        "summary": "/orders",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "date",
+                  "from",
+                  "to",
+                  "slot"
+                ],
+                "properties": {
+                  "date": {
+                    "type": "string"
+                  },
+                  "from": {
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": "integer"
+                  },
+                  "slot": {
+                    "type": "integer"
+                  },
+                  "durationSlots": {
+                    "type": "integer"
+                  },
+                  "need": {
+                    "type": "boolean"
+                  },
+                  "helperLimit": {
+                    "type": "integer"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "alternatives": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/reschedule": {
+      "post": {
+        "summary": "/orders/{id}/reschedule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "date",
+                  "from",
+                  "to",
+                  "slot"
+                ],
+                "properties": {
+                  "date": {
+                    "type": "string"
+                  },
+                  "from": {
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": "integer"
+                  },
+                  "slot": {
+                    "type": "integer"
+                  },
+                  "durationSlots": {
+                    "type": "integer"
+                  },
+                  "need": {
+                    "type": "boolean"
+                  },
+                  "helperLimit": {
+                    "type": "integer"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "confirm": {
+                    "type": "boolean"
+                  },
+                  "alternatives": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/cancel": {
+      "post": {
+        "summary": "cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/pickup": {
+      "post": {
+        "summary": "pickup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/return": {
+      "post": {
+        "summary": "return",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  },
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/helpers": {
+      "post": {
+        "summary": "helpers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "退出助搬",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/orders/{id}/confirm": {
+      "post": {
+        "summary": "confirm",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "revision"
+                ],
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/message": {
+      "post": {
+        "summary": "message",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/rate": {
+      "post": {
+        "summary": "rate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "target",
+                  "stars"
+                ],
+                "properties": {
+                  "target": {
+                    "type": "integer"
+                  },
+                  "stars": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/handoff": {
+      "post": {
+        "summary": "handoff",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "revision": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/read": {
+      "post": {
+        "summary": "read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/orders/{id}/device": {
+      "post": {
+        "summary": "device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/appeal": {
+      "post": {
+        "summary": "appeal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/report": {
+      "post": {
+        "summary": "report",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/resolve": {
+      "post": {
+        "summary": "resolve",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders/{id}/pass": {
+      "post": {
+        "summary": "pass",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        }
+      }
+    },
+    "/orders/{id}/history": {
+      "post": {
+        "summary": "history",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "通常为订单号。device 和 report 为车号，read 为通知截止 ID，resolve 为工单 ID。"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "201": {
+            "description": "创建成功"
+          },
+          "default": {
+            "description": "失败，返回 error 和 code"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "before": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

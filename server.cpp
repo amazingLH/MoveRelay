@@ -10,6 +10,11 @@ class Hub : public QTcpServer {
   static QByteArray json(O o) {
     return QJsonDocument(o).toJson(QJsonDocument::Compact);
   }
+  static QByteArray fingerprint(O request) {
+    request.remove("key");
+    return QCryptographicHash::hash(json(request), QCryptographicHash::Sha256)
+        .toHex();
+  }
   void send(QTcpSocket *s, O o) {
     if (s->bytesToWrite() > 2000000) {
       s->abort();
@@ -38,13 +43,17 @@ class Hub : public QTcpServer {
     if (QUuid(key).isNull())
       return send(s, {{"error", "缺少请求编号"}});
     QSqlQuery q(db);
-    q.prepare("SELECT 1 FROM seen WHERE actor=? AND k=?");
+    q.prepare("SELECT payload FROM seen WHERE actor=? AND k=?");
     q.addBindValue(who);
     q.addBindValue(key);
     if (!q.exec())
       return send(s, {{"error", "读取失败"}});
-    if (q.next())
+    if (q.next()) {
+      auto previous = q.value(0).toByteArray();
+      if (!previous.isEmpty() && previous != fingerprint(r))
+        return send(s, {{"error", "请求编号已用于其他操作"}, {"code", 409}});
       return snapshot(s);
+    }
     A next = jobs;
     QStringList lines;
     auto err = change(next, r, who, lines);
@@ -62,9 +71,10 @@ class Hub : public QTcpServer {
       updated.removeLast();
     if (!db.transaction())
       return send(s, {{"error", "数据库忙"}});
-    q.prepare("INSERT INTO seen VALUES(?,?)");
+    q.prepare("INSERT INTO seen VALUES(?,?,?)");
     q.addBindValue(who);
     q.addBindValue(key);
+    q.addBindValue(fingerprint(r));
     bool ok = q.exec();
     q.prepare("REPLACE INTO state VALUES(1,?)");
     q.addBindValue(json({{"jobs", next}, {"log", A::fromStringList(updated)}}));
@@ -87,8 +97,15 @@ public:
       return false;
     QSqlQuery q(db);
     q.exec("PRAGMA journal_mode=WAL");
-    if (!q.exec("CREATE TABLE IF NOT EXISTS seen(actor TEXT,k TEXT,PRIMARY "
-                "KEY(actor,k))") ||
+    if (!q.exec("CREATE TABLE IF NOT EXISTS seen(actor TEXT,k TEXT,payload "
+                "TEXT,PRIMARY KEY(actor,k))") ||
+        !q.exec("PRAGMA table_info(seen)"))
+      return false;
+    bool hasPayload = false;
+    while (q.next())
+      if (q.value(1).toString() == "payload")
+        hasPayload = true;
+    if ((!hasPayload && !q.exec("ALTER TABLE seen ADD COLUMN payload TEXT")) ||
         !q.exec("CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,data "
                 "BLOB)") ||
         !q.exec("SELECT data FROM state WHERE id=1"))

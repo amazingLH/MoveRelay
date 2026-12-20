@@ -1,7 +1,8 @@
 #include "planner.h"
+#include <cstdio>
 #define CHECK(x)                                                               \
   if (!(x)) {                                                                  \
-    qCritical() << #x;                                                         \
+    std::fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #x);     \
     return 1;                                                                  \
   }
 int main() {
@@ -36,6 +37,121 @@ int main() {
   CHECK(choose(a, b) == 1)
   b["from"] = 0;
   CHECK(!change(a, b, "a", log).isEmpty())
+
+  A multi;
+  O longBook{{"op", "book"},
+             {"date", QDate::currentDate().addDays(1).toString(Qt::ISODate)},
+             {"from", 0},
+             {"to", 1},
+             {"slot", 4},
+             {"durationSlots", 2},
+             {"need", false}};
+  CHECK(change(multi, longBook, "long", log).isEmpty())
+  CHECK(multi[0].toObject()["cart"].toInt() > 0)
+  auto personalConflict = longBook;
+  personalConflict["slot"] = 5;
+  personalConflict["durationSlots"] = 1;
+  CHECK(!change(multi, personalConflict, "long", log).isEmpty())
+  auto otherSlot = longBook;
+  otherSlot["slot"] = 8;
+  CHECK(change(multi, otherSlot, "long", log).isEmpty())
+  auto original = multi[0].toObject();
+  CHECK(!change(multi,
+                {{"op", "reschedule"},
+                 {"id", 1},
+                 {"date", longBook["date"]},
+                 {"from", 0},
+                 {"to", 1},
+                 {"slot", 8},
+                 {"durationSlots", 2}},
+                "long", log)
+             .isEmpty())
+  CHECK(multi[0].toObject() == original)
+  CHECK(change(multi,
+               {{"op", "reschedule"},
+                {"id", 1},
+                {"date", longBook["date"]},
+                {"from", 0},
+                {"to", 1},
+                {"slot", 10},
+                {"durationSlots", 2}},
+               "long", log)
+            .isEmpty())
+  CHECK(multi[0].toObject()["slot"] == 10)
+  CHECK(multi[0].toObject()["state"] == "预约")
+  original = multi[0].toObject();
+  CHECK(!change(multi,
+                {{"op", "reschedule"}, {"id", 1}, {"slot", 19},
+                 {"durationSlots", 2}},
+                "long", log)
+             .isEmpty())
+  CHECK(multi[0].toObject() == original)
+
+  A matched;
+  auto matchedBook = longBook;
+  matchedBook["need"] = true;
+  CHECK(change(matched, matchedBook, "owner", log).isEmpty())
+  CHECK(change(matched, {{"op", "help"}, {"id", 1}}, "helper", log)
+            .isEmpty())
+  auto helperBooking = longBook;
+  helperBooking["slot"] = 8;
+  helperBooking["durationSlots"] = 1;
+  CHECK(change(matched, helperBooking, "helper", log).isEmpty())
+  original = matched[0].toObject();
+  CHECK(!change(matched,
+                {{"op", "reschedule"},
+                 {"id", 1},
+                 {"date", longBook["date"]},
+                 {"from", 0},
+                 {"to", 1},
+                 {"slot", 8},
+                 {"durationSlots", 1}},
+                "owner", log)
+             .isEmpty())
+  CHECK(matched[0].toObject() == original)
+
+  A fragmented;
+  for (int i = 0; i < 3; i++)
+    fragmented.append(O{{"id", i + 1},
+                        {"cart", i + 1},
+                        {"date", longBook["date"]},
+                        {"slot", i == 1 ? 5 : 4},
+                        {"durationSlots", 1},
+                        {"from", 0},
+                        {"to", 1},
+                        {"owner", QString("fragment-%1").arg(i)},
+                        {"state", "预约"}});
+  CHECK(change(fragmented, longBook, "atomic", log).isEmpty())
+  CHECK(fragmented.last().toObject()["state"] == "候补")
+  CHECK(fragmented.last().toObject()["cart"] == 0)
+
+  A queue;
+  O slotBook = longBook;
+  slotBook["slot"] = 2;
+  slotBook["durationSlots"] = 1;
+  for (int i = 0; i < 3; i++) {
+    slotBook["slot"] = 2;
+    CHECK(change(queue, slotBook, QString("first-%1").arg(i), log).isEmpty())
+  }
+  for (int i = 0; i < 3; i++) {
+    slotBook["slot"] = 3;
+    CHECK(change(queue, slotBook, QString("next-%1").arg(i), log).isEmpty())
+  }
+  slotBook["slot"] = 2;
+  slotBook["durationSlots"] = 2;
+  CHECK(change(queue, slotBook, "long-wait", log).isEmpty())
+  slotBook["durationSlots"] = 1;
+  CHECK(change(queue, slotBook, "short-wait", log).isEmpty())
+  CHECK(queue[6].toObject()["state"] == "候补" &&
+        queue[7].toObject()["state"] == "候补")
+  int logSize = log.size();
+  CHECK(change(queue, {{"op", "cancel"}, {"id", 1}}, "first-0", log)
+            .isEmpty())
+  CHECK(queue[6].toObject()["state"] == "候补")
+  CHECK(queue[7].toObject()["state"] == "预约" &&
+        queue[7].toObject()["cart"] == 1)
+  CHECK(log.mid(logSize).filter("候补跳过").size() == 1)
+
   A sample;
   for (int i = 0; i < 4; i++)
     sample.append(O{{"id", i + 1},
@@ -46,5 +162,24 @@ int main() {
                     {"to", i < 2 ? i + 1 : 0}});
   auto report = plan::solve(sample, "x");
   CHECK(report.actual == 0 && report.baseline == 0 && report.optimal == 2)
+  A spanning{{O{{"id", 1},
+                {"cart", 1},
+                {"date", "x"},
+                {"slot", 0},
+                {"durationSlots", 2},
+                {"from", 0},
+                {"to", 1},
+                {"state", "预约"}},
+              O{{"id", 2},
+                {"cart", 1},
+                {"date", "x"},
+                {"slot", 2},
+                {"durationSlots", 1},
+                {"from", 1},
+                {"to", 2},
+                {"state", "预约"}}}};
+  auto spanningReport = plan::solve(spanning, "x");
+  CHECK(spanningReport.count == 2 && spanningReport.actual == 1 &&
+        spanningReport.optimal == 1)
   CHECK(plan::solve({}, "x").best.size() == 20)
 }

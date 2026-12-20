@@ -2,4 +2,5 @@ build/
 dist/
 *.sqlite*
 *.user
+.env
 .vs/
