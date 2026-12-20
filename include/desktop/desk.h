@@ -6,6 +6,56 @@
 #include <QWebSocket>
 #include <QtNetwork>
 #include <QtWidgets>
+// Draw directly in the available space so type and markers stay sharp at any
+// DPI.
+class LoginBanner final : public QWidget {
+  void paintEvent(QPaintEvent *) override {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const int w = width(), h = height();
+    QLinearGradient sky(0, 0, w, h);
+    sky.setColorAt(0, QColor("#0d2348"));
+    sky.setColorAt(1, QColor("#164e82"));
+    p.fillRect(rect(), sky);
+    const qreal scale = qBound(.75, qMin(w / 520., h / 720.), 1.8);
+    const int left = w * .105;
+    auto label = [&](int x, int y, int size, QString text, QColor color,
+                     bool bold = false) {
+      QFont f("Microsoft YaHei UI");
+      f.setPixelSize(qRound(size * scale));
+      f.setBold(bold);
+      p.setFont(f);
+      p.setPen(color);
+      p.drawText(x, y, text);
+    };
+    label(left, h * .13, 24, "MoveRelay", Qt::white, true);
+    label(left - 2, h * .295, 54, "搬搭子", Qt::white, true);
+    label(left, h * .365, 20, "校园搬运互助与推车调度平台", QColor("#c6dfff"));
+    p.save();
+    p.setClipRect(0, h * .45, w, h);
+    for (int i = -10; i < 18; ++i) {
+      int x = i * w / 6;
+      p.setPen(QPen(QColor(145, 196, 255, 36), 1.6 * scale));
+      p.drawLine(x, h * .45, x + w * .32, h);
+      p.drawLine(x, h, x + w * .66, h * .45);
+    }
+    p.restore();
+    QPointF a(w * .15, h * .81), b(w * .81, h * .555);
+    QPolygonF path;
+    path << a << QPointF(w * .335, h * .68) << QPointF(w * .635, h * .68) << b;
+    p.setPen(QPen(QColor("#6be4c9"), 6 * scale, Qt::SolidLine, Qt::RoundCap,
+                  Qt::RoundJoin));
+    p.drawPolyline(path);
+    p.setBrush(QColor("#153f70"));
+    for (auto point : {a, b})
+      p.drawEllipse(point, 10 * scale, 10 * scale);
+    int side = qRound(68 * scale);
+    p.drawPixmap(w * .48 - side / 2, h * .655 - side, side, side,
+                 ui::symbol(6, Qt::white, side));
+    label(a.x() - 18 * scale, h * .885, 17, "南门", Qt::white);
+    label(b.x() - 34 * scale, h * .505, 17, "松园宿舍", Qt::white);
+  }
+};
 class Desk : public QWidget {
   Companion *assistant = nullptr;
   QLabel *guide = nullptr;
@@ -17,13 +67,23 @@ class Desk : public QWidget {
       assistant->result(text);
   }
   void adapt() {
-    O j;
+    O match;
     for (auto v : shown)
       if (QString::number(v.toObject()["id"].toInt()) == selected)
-        j = v.toObject();
+        match = v.toObject();
+    const O &j = match;
     bool mine = j["mine"].toBool(), help = j["helping"].toBool(),
          booked = j["state"] == "预约", taken = j["state"] == "搬运中",
          open = filter->currentIndex() == 1;
+    const bool member = !open && !j.empty();
+    for (QWidget *w :
+         QList<QWidget *>{detail, refreshDetail, message, sendMessage})
+      w->setVisible(member);
+    emptyOrders->setVisible(shown.empty());
+    orders->setVisible(!shown.empty());
+    emptyOrders->setText(open ? "暂无可加入的助搬请求" : "这一天还没有预约");
+    if (!member)
+      detail->clear();
     for (auto b : choices)
       b->hide();
     if (j.empty()) {
@@ -86,8 +146,11 @@ class Desk : public QWidget {
   QStringListModel model;
   QLabel *status, *summary, *suggestion;
   QTextBrowser *detail, *inbox, *stats;
-  QWidget *panel, *auth;
-  QPushButton *admin;
+  QWidget *panel, *auth, *workspace;
+  QLabel *connection;
+  QPushButton *admin, *sendMessage, *refreshDetail;
+  QLabel *emptyOrders, *marker;
+  QScrollArea *viewport;
   Campus *map;
   A jobs, shown, fleet, ledger;
   QPlainTextEdit *tickets;
@@ -147,7 +210,11 @@ class Desk : public QWidget {
     channel.abort();
     cursor = "0";
     selected.clear();
-    panel->hide();
+    viewport->hide();
+    marker->clear();
+    schedule->setColumnCount(0);
+    fleet = A{};
+    filter->setCurrentIndex(0);
     auth->show();
     admin->hide();
     tickets->clear();
@@ -277,6 +344,8 @@ class Desk : public QWidget {
         schedule->setItem(r, col, item);
       }
     }
+    if (keep < 0)
+      message->clear();
     if (keep < 0 && !shown.isEmpty()) {
       keep = 0;
       selected = QString::number(shown.first().toObject()["id"].toInt());
@@ -292,12 +361,17 @@ class Desk : public QWidget {
             .arg(active.size())
             .arg(finished)
             .arg(waiting));
+    const QHash<QString, QString> states{{"available", "可用"},
+                                         {"inspection", "检查中"},
+                                         {"repair", "维修中"},
+                                         {"disabled", "停用"}};
     for (auto c : fleet)
-      stats->append(QString("车辆 %1    %2    %3   %4")
-                        .arg(c.toArray()[0].toInt())
-                        .arg(places().value(c.toArray()[2].toInt() - 1),
-                             c.toArray()[1].toString())
-                        .arg(cartName(c.toArray()[0].toInt())));
+      stats->append(
+          QString("车辆 %1    %2    %3   %4")
+              .arg(c.toArray()[0].toInt())
+              .arg(places().value(c.toArray()[2].toInt() - 1),
+                   states.value(c.toArray()[1].toString(), "状态未知"))
+              .arg(cartName(c.toArray()[0].toInt())));
     int totalSlots = 0;
     QVector<int> heat(20, 0);
     for (auto j : active)
@@ -507,7 +581,8 @@ public:
     signIn->setEnabled(false);
     registration->setEnabled(false);
     retryButton->hide();
-    status->setText(notice);
+    connection->setStyleSheet("");
+    connection->setText(notice);
   }
   void disconnected(QString notice) {
     reset();
@@ -520,7 +595,8 @@ public:
     qputenv("MOVERELAY_EVENTS",
             QString("ws://127.0.0.1:%1/events").arg(ws).toUtf8());
     status->setToolTip(base);
-    status->setText("校园服务已连接");
+    connection->setText("●  校园服务已连接");
+    connection->setStyleSheet("color:#107565");
     signIn->setEnabled(true);
     registration->setEnabled(true);
   }
@@ -534,9 +610,20 @@ public:
     setObjectName("app");
     setStyleSheet(ui::theme);
     resize(1200, 820);
-    auto root = new QVBoxLayout(this);
-    root->setContentsMargins(22, 16, 22, 12);
-    root->setSpacing(12);
+    auto shell = new QVBoxLayout(this);
+    shell->setContentsMargins(0, 0, 0, 0);
+    shell->setSpacing(0);
+    workspace = new QWidget;
+    viewport = new QScrollArea;
+    viewport->setFrameShape(QFrame::NoFrame);
+    viewport->setWidgetResizable(true);
+    workspace->setObjectName("workspace");
+    workspace->setStyleSheet("QWidget#workspace{background:#f4f7fc}");
+    viewport->setWidget(workspace);
+    shell->addWidget(viewport);
+    auto root = new QVBoxLayout(workspace);
+    root->setContentsMargins(20, 10, 20, 8);
+    root->setSpacing(8);
     auto row = [](QBoxLayout *l) {
       auto b = new QHBoxLayout;
       l->addLayout(b);
@@ -556,63 +643,36 @@ public:
     top->addWidget(summary);
     top->addStretch();
     auth = new QWidget;
-    root->addWidget(auth, 1);
+    shell->addWidget(auth);
     auto authBox = new QHBoxLayout(auth);
+    authBox->setContentsMargins(0, 0, 0, 0);
     authBox->setSpacing(0);
-    authBox->addStretch();
-    {
-      auto banner = new QLabel;
-      banner->setFixedSize(318, 494);
-      QPixmap art(636, 988);
-      art.setDevicePixelRatio(2);
-      art.fill(QColor("#112f58"));
-      QPainter p(&art);
-      p.setRenderHint(QPainter::Antialiasing);
-      auto title = [&](int x, int y, int size, QString text, QColor color) {
-        QFont f("Microsoft YaHei");
-        f.setPixelSize(size);
-        f.setBold(size >= 20);
-        p.setFont(f);
-        p.setPen(color);
-        p.drawText(x, y, text);
-      };
-      title(30, 56, 22, "MoveRelay", Qt::white);
-      title(28, 136, 40, "搬搭子", Qt::white);
-      title(31, 174, 16, "校园搬运互助与推车调度平台", QColor("#bdd6fa"));
-      p.setPen(QPen(QColor("#295080"), 2));
-      for (int i = -4; i <= 7; i++) {
-        p.drawLine(i * 68, 213, i * 68 + 120, 500);
-        p.drawLine(i * 68, 500, i * 68 + 270, 213);
-      }
-      p.setPen(QPen(QColor("#6ee4c8"), 5, Qt::SolidLine, Qt::RoundCap,
-                    Qt::RoundJoin));
-      p.drawPolyline(QPolygon({{49, 416}, {105, 357}, {193, 357}, {255, 288}}));
-      p.setBrush(QColor("#112f58"));
-      p.drawEllipse(QPoint(49, 416), 8, 8);
-      p.drawEllipse(QPoint(255, 288), 8, 8);
-      p.drawPixmap(127, 290, 54, 54, ui::symbol(6, Qt::white, 54));
-      title(29, 454, 14, "南门", Qt::white);
-      title(227, 262, 14, "松园宿舍", Qt::white);
-      p.end();
-      banner->setPixmap(art);
-      authBox->addWidget(banner, 0, Qt::AlignVCenter);
-    }
-    auto loginPanel = new QFrame;
-    loginPanel->setFixedSize(442, 494);
-    loginPanel->setStyleSheet(
-        "QFrame#loginPanel{background:white;border:none;}");
-    loginPanel->setObjectName("loginPanel");
-    authBox->addWidget(loginPanel, 0, Qt::AlignVCenter);
+    auto banner = new LoginBanner;
+    banner->setMinimumWidth(300);
+    authBox->addWidget(banner, 44);
+    auto surface = new QFrame;
+    surface->setObjectName("loginSurface");
+    surface->setStyleSheet(
+        "QFrame#loginSurface{background:white;border:none;}");
+    authBox->addWidget(surface, 56);
+    auto margin = new QHBoxLayout(surface);
+    margin->setContentsMargins(36, 12, 36, 12);
+    auto loginPanel = new QWidget;
+    loginPanel->setMaximumWidth(460);
+    loginPanel->setMinimumWidth(322);
+    margin->addWidget(loginPanel);
     auto fields = new QVBoxLayout(loginPanel);
-    fields->setContentsMargins(34, 48, 34, 54);
+    fields->setContentsMargins(0, 0, 0, 0);
     fields->setSpacing(16);
-    fields->addWidget(new QLabel(
-        "<span "
-        "style='font-size:23px;color:#164485'><b>欢迎使用搬搭子</b></"
-        "span><br><br>预约推车，找到帮手，把车交给下一位同学。"));
-    fields->itemAt(0)->widget()->setSizePolicy(QSizePolicy::Preferred,
-                                               QSizePolicy::Maximum);
-    fields->addSpacing(12);
+    fields->addStretch();
+    auto heading = new QLabel("欢迎使用搬搭子");
+    heading->setStyleSheet("font-size:30px;font-weight:bold;color:#10294c");
+    fields->addWidget(heading);
+    auto intro = new QLabel("预约推车，找到帮手，把车交给下一位同学。");
+    intro->setStyleSheet("color:#516782;font-size:15px");
+    intro->setWordWrap(true);
+    fields->addWidget(intro);
+    fields->addSpacing(14);
     login = new QLineEdit;
     password = new QLineEdit;
     login->setPlaceholderText("账号");
@@ -649,7 +709,7 @@ public:
               return;
             password->clear();
             auth->hide();
-            panel->show();
+            viewport->show();
             reconnect();
             feedback("登录成功，欢迎使用搬搭子");
             refresh();
@@ -665,7 +725,17 @@ public:
     });
     retryButton->hide();
     connect(password, &QLineEdit::returnPressed, this, [=] { sign(false); });
-    authBox->addStretch();
+    for (QWidget *w :
+         QList<QWidget *>{login, password, role, signIn, registration})
+      w->setMinimumHeight(46);
+    connection = new QLabel("校园服务");
+    connection->setObjectName("hint");
+    connection->setTextFormat(Qt::PlainText);
+    connection->setWordWrap(true);
+    fields->addWidget(connection);
+    fields->addStretch();
+    connect(login, &QLineEdit::returnPressed, password,
+            [this] { password->setFocus(); });
     panel = new QWidget;
     root->addWidget(panel, 1);
     auto layout = new QHBoxLayout(panel);
@@ -676,8 +746,8 @@ public:
     layout->setSpacing(22);
     layout->addWidget(side);
     auto nav = new QVBoxLayout(side);
-    nav->setContentsMargins(12, 20, 12, 16);
-    nav->setSpacing(5);
+    nav->setContentsMargins(12, 14, 12, 12);
+    nav->setSpacing(4);
     auto dayLabel = new QLabel("   用车日期");
     dayLabel->setObjectName("muted");
     nav->addWidget(dayLabel);
@@ -803,6 +873,7 @@ public:
     auto list = page("我的预约");
     auto ordersTitle = static_cast<QLabel *>(list->itemAt(0)->widget());
     filter = new ui::Select;
+    filter->setParent(panel);
     auto marketplace = btn(nav, "互助广场", [=] {
       pages->setCurrentIndex(1);
       filter->setCurrentIndex(1);
@@ -833,6 +904,10 @@ public:
     orders->setCursor(Qt::PointingHandCursor);
     orders->setEditTriggers(QAbstractItemView::NoEditTriggers);
     orders->setMinimumHeight(84);
+    emptyOrders = new QLabel;
+    emptyOrders->setAlignment(Qt::AlignCenter);
+    emptyOrders->setStyleSheet("color:#56708d;font-size:18px;background:white");
+    list->addWidget(emptyOrders, 1);
     list->addWidget(orders);
     connect(filter, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this] {
@@ -848,6 +923,7 @@ public:
                   QString::number(shown.at(i.row()).toObject()["id"].toInt());
               if (id == selected)
                 return;
+              message->clear();
               selected = id;
               detail->clear();
               adapt();
@@ -902,22 +978,27 @@ public:
         return;
       action("/rate", {{"stars", n}, {"target", id}});
     });
-    btn(tools, "刷新详情", [this] { showDetail(); });
+    refreshDetail = btn(tools, "刷新详情", [this] { showDetail(); });
     detail = new QTextBrowser;
+    detail->setPlaceholderText(
+        "点击订单或刷新详情，查看取车时间、助搬成员与留言。");
     list->addWidget(detail);
     auto chat = row(list);
     message = new QLineEdit;
     message->setPlaceholderText("给订单成员留言");
     chat->addWidget(message);
-    btn(chat, "发送",
-        [this] { action("/message", {{"message", message->text()}}); });
+    sendMessage = btn(chat, "发送", [this] {
+      action("/message", {{"message", message->text()}});
+    });
     auto notifications = page("通知中心");
     inbox = new QTextBrowser;
     notifications->addWidget(inbox);
-    auto marker = new QLabel;
+    marker = new QLabel;
     marker->setVisible(false);
     notifications->addWidget(marker);
     auto reload = [=] {
+      marker->clear();
+      inbox->setPlaceholderText("正在读取通知…");
       api(
           "/notifications", {},
           [=](O r) {
@@ -937,8 +1018,9 @@ public:
     };
     btn(notifications, "更新通知", reload);
     btn(notifications, "全部已读", [=] {
-      if (!marker->text().isEmpty())
-        api("/orders/" + marker->text() + "/read", {}, [=](O) { reload(); });
+      if (marker->text().isEmpty())
+        return feedback("暂无可标记的通知");
+      api("/orders/" + marker->text() + "/read", {}, [=](O) { reload(); });
     });
     connect(pages, &QStackedWidget::currentChanged, this, [=](int i) {
       if (i == 2 && !token.isEmpty())
@@ -1019,6 +1101,10 @@ public:
     schedule->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     schedule->verticalHeader()->setDefaultSectionSize(36);
     schedule->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    schedule->setStyleSheet(
+        "QTableCornerButton::section{background:#203e67;border:none;} "
+        "QHeaderView::section:vertical{padding:6px;background:#edf3fb;color:#"
+        "24446b;}");
     schedule->setShowGrid(false);
     schedule->setSelectionMode(QAbstractItemView::NoSelection);
     for (int i = 0; i < 20; i++)
@@ -1028,8 +1114,10 @@ public:
       auto cell = schedule->item(r, col);
       if (!cell || !(cell->flags() & Qt::ItemIsEnabled))
         return;
+      // Changing the slot rebuilds the table and invalidates cell.
+      const int preferred = cell->data(Qt::UserRole).toInt();
       slot->setCurrentIndex(r);
-      vehicle->setCurrentIndex(cell->data(Qt::UserRole).toInt());
+      vehicle->setCurrentIndex(preferred);
       duration->setCurrentIndex(0);
       firstPage->click();
       feedback("已选 " + timeAt(r) + "，请确认路线与时长后提交");
@@ -1169,8 +1257,39 @@ public:
         group->buttons().last()->click();
         result |= !schedule->isVisible() || schedule->columnCount() != 3 ||
                   !schedule->item(0, 0) || !grab().save("schedule.png");
+        if (result || !schedule->item(4, 0)) {
+          QCoreApplication::exit(1);
+          return;
+        }
+        const int expected = schedule->item(4, 0)->data(Qt::UserRole).toInt();
         schedule->cellClicked(4, 0);
-        result |= pages->currentIndex() != 0 || slot->currentIndex() != 4;
+        result |= vehicle->currentIndex() != expected ||
+                  pages->currentIndex() != 0 || slot->currentIndex() != 4;
+        if (qEnvironmentVariableIsSet("MR_LAYOUT_CHECK")) {
+          for (auto size : {QSize(1024, 650), QSize(1366, 768)}) {
+            resize(size);
+            int i = 0;
+            for (auto b : group->buttons()) {
+              b->click();
+              if (b->text() == "互助广场" ||
+                  (b->text() == "我的预约" && shown.empty()))
+                result |= message->isVisible() || detail->isVisible();
+              pages->currentWidget()->layout()->activate();
+              result |= !grab().save(
+                  QString("page-%1-%2.png").arg(size.width()).arg(i++));
+            }
+          }
+          reset();
+          for (auto size :
+               {QSize(800, 540), QSize(1200, 716), QSize(1600, 900)}) {
+            resize(size);
+            auto shot = grab();
+            result |= auth->geometry() != rect() || shot.isNull() ||
+                      !login->isVisible() ||
+                      !shot.save(QString("auth-%1.png").arg(size.width()));
+          }
+        }
+
         QCoreApplication::exit(result);
       });
     }
