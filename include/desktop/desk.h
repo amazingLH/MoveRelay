@@ -777,7 +777,7 @@ public:
     layout->addWidget(side);
     auto nav = new QVBoxLayout(side);
     nav->setContentsMargins(12, 14, 12, 12);
-    nav->setSpacing(4);
+    nav->setSpacing(3);
     auto dayLabel = new QLabel("   用车日期");
     dayLabel->setObjectName("muted");
     nav->addWidget(dayLabel);
@@ -790,7 +790,7 @@ public:
     }
     date->setCurrentIndex(1);
     nav->addWidget(date);
-    nav->addSpacing(13);
+    nav->addSpacing(6);
     auto group = new QButtonGroup(this);
     auto page = [=](QString label, QHBoxLayout **actions = nullptr) {
       auto w = new QWidget;
@@ -1168,7 +1168,7 @@ public:
     });
     nav->addStretch();
     assistant = new Companion(
-        this, nav, [this, group](QString v, int id, QString arg, bool ok) {
+        this, viewport, nav, [this, group](QString v, int id, QString arg, bool ok) {
           if (token.isEmpty())
             return QString("请先登录");
           if (pending)
@@ -1351,7 +1351,45 @@ public:
                   QString("page-%1-%2.png").arg(size.width()).arg(i++));
             }
           }
+          auto bot = viewport->findChild<QAbstractButton *>("peach");
+          auto actions = viewport->findChild<QFrame *>("peachActions");
+          if (!bot || !actions || !bot->isVisible()) {
+            QCoreApplication::exit(1);
+            return;
+          }
+          auto gesture = [bot](QPoint delta) {
+            auto start = bot->mapToGlobal(bot->rect().center());
+            auto send = [bot](QEvent::Type type, QPoint pt) {
+              QMouseEvent e(type, bot->mapFromGlobal(pt), pt,
+                            type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                            type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+              QApplication::sendEvent(bot, &e);
+            };
+            send(QEvent::MouseButtonPress, start);
+            send(QEvent::MouseMove, start + delta);
+            send(QEvent::MouseButtonRelease, start + delta);
+          };
+          gesture({1,1});
+          result |= !actions->isVisible() || !grab().save("peach-menu.png");
+          auto options = actions->findChildren<QPushButton *>();
+          if (options.size()!=2) { QCoreApplication::exit(1); return; }
+          options.last()->click();
+          result |= actions->isVisible() || assistant->isVisible();
+          auto oldPos = bot->pos();
+          gesture({120,-50});
+          result |= bot->pos()!=oldPos+QPoint(120,-50) || actions->isVisible();
+          gesture({5000,5000});
+          resize(1024,650);
+          QCoreApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
+          gesture({});
+          result |= !viewport->rect().contains(bot->geometry()) ||
+                    !viewport->rect().contains(actions->geometry()) ||
+                    !actions->isVisible();
+          assistant->setAttribute(Qt::WA_DontShowOnScreen);
+          options.first()->click();
+          result |= !assistant->isVisible() || actions->isVisible();
           reset();
+          result |= bot->isVisible() || assistant->isVisible() || actions->isVisible();
           for (auto size :
                {QSize(800, 540), QSize(1200, 716), QSize(1600, 900)}) {
             resize(size);

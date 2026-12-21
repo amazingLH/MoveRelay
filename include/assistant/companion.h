@@ -1,5 +1,6 @@
 #pragma once
 #include "assistant/availability.h"
+#include "assistant/peachbot.h"
 #include "desktop/theme.h"
 #include "desktop/ux.h"
 #include <QtNetwork>
@@ -594,7 +595,7 @@ public:
     if (isVisible())
       say(s);
   }
-  Companion(QWidget *host, QBoxLayout *nav, Handler h)
+  Companion(QWidget *host, QWidget *area, QBoxLayout *nav, Handler h)
       : QDialog(host), handle(h) {
     setWindowTitle("桃桃  ·  搬搭子助手");
     resize(480, 570);
@@ -653,18 +654,9 @@ public:
         ask();
       });
     }
-    auto launcher = new QPushButton("✦   桃桃助手");
-    launcher->setObjectName("peach");
-    launcher->setStyleSheet(
-        "QPushButton{background:#ffd5e8;color:#8a204d;font-weight:bold;border:"
-        "none;border-radius:12px;padding:10px} "
-        "QPushButton:hover{background:#ffbcd9}");
-    nav->addWidget(launcher);
-    connect(launcher, &QPushButton::clicked, this, [=] {
-      if (isVisible()) {
-        hide();
-        return;
-      }
+    auto launcher = new PeachBot(area,nav);
+    connect(launcher, &QAbstractButton::clicked, this, [=] {
+      if(isVisible()){raise();activateWindow();input->setFocus();return;}
       auto screen = QGuiApplication::screenAt(launcher->mapToGlobal(QPoint()));
       auto bounds = (screen ? screen : QGuiApplication::primaryScreen())
                         ->availableGeometry();
