@@ -5,11 +5,13 @@
 
 namespace infrastructure {
 bool PasswordHasher::acceptable(const QString &password) {
-  return registration::passwordError(password).isEmpty();
+  // Legacy accounts could contain fewer than six multibyte characters.
+  const auto bytes=password.toUtf8().size();
+  return bytes >= 6 && bytes <= 128;
 }
 
 QString PasswordHasher::hash(const QString &password) {
-  if (!acceptable(password))
+  if (!registration::passwordError(password).isEmpty())
     return {};
   QByteArray salt(16, '\0');
   auto *generator = QRandomGenerator::system();

@@ -14,8 +14,8 @@ inline QString accountError(const QString &account) {
 
 inline QString passwordError(const QString &password) {
   const int bytes = password.toUtf8().size();
-  if (bytes < 8)
-    return "密码太短，至少需要 8 字节（英文或数字至少 8 位）";
+  if (password.toUcs4().size() < 6)
+    return "密码太短，请至少输入 6 个字符";
   if (bytes > 128)
     return "密码过长，最多可输入 128 个 UTF-8 字节";
   return {};

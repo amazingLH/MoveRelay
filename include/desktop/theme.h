@@ -1,6 +1,109 @@
 #pragma once
 #include <QtWidgets>
 namespace ui {
+// A parcel riding a handcart. Coordinates are in a 100-unit square.
+class RelayMark final : public QWidget {
+  QVariantAnimation motion;
+  bool onDark;
+
+public:
+  explicit RelayMark(bool dark, QWidget *parent = nullptr)
+      : QWidget(parent), onDark(dark) {
+    setAccessibleName("搬搭子");
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    motion.setDuration(4200);
+    motion.setStartValue(0.);
+    motion.setEndValue(1.);
+    motion.setLoopCount(-1);
+    connect(&motion, &QVariantAnimation::valueChanged, this,
+            [this] { update(); });
+  }
+
+protected:
+  void showEvent(QShowEvent *event) override {
+    QWidget::showEvent(event);
+    if (!qEnvironmentVariableIsSet("MR_REDUCED_MOTION"))
+      motion.start();
+  }
+  void hideEvent(QHideEvent *event) override {
+    motion.stop();
+    QWidget::hideEvent(event);
+  }
+  void paintEvent(QPaintEvent *) override {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const qreal unit = qMin(width(), height()) / 100.;
+    p.scale(unit, unit);
+    const double t = motion.currentValue().toDouble();
+    const double angle = 6.283185307 * t;
+    const double roll = qSin(angle);
+    const double bump = qPow(qMax(0., qSin(2 * angle)), 6.);
+    const QColor frame = onDark ? QColor("#f2fbff") : QColor("#2046aa");
+    const QColor ink("#102e55");
+    const QColor gold("#ffbe4c");
+    auto stroke = [&](QColor c, double w) {
+      p.setPen(QPen(c, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      p.setBrush(Qt::NoBrush);
+    };
+    p.translate(3 * roll, -1.3 * bump);
+    // Short strokes trace the parcel's movement.
+    stroke(onDark ? QColor("#67e5d1") : QColor("#188fa3"), 4);
+    p.drawLine(QPointF(6, 46), QPointF(15 + 3 * roll, 46));
+    p.drawLine(QPointF(11, 56), QPointF(20 + 2 * roll, 56));
+    p.save();
+    p.translate(57, 60 - 4 * bump);
+    p.rotate(3 * roll);
+    QLinearGradient mint(-23, -42, 21, 0);
+    mint.setColorAt(0, onDark ? QColor("#a3ffdb") : QColor("#48e1ba"));
+    mint.setColorAt(1, onDark ? QColor("#33d8c7") : QColor("#17c2bc"));
+    p.setPen(Qt::NoPen);
+    p.setBrush(mint);
+    p.drawRoundedRect(QRectF(-25, -41, 50, 41), 9, 9);
+    p.setBrush(gold);
+    QPolygonF tape;
+    tape << QPointF(-6, -41) << QPointF(6, -41) << QPointF(6, -28)
+         << QPointF(0, -31) << QPointF(-6, -28);
+    p.drawPolygon(tape);
+    stroke(ink, 4.4);
+    const double blink = qBound(0., qAbs(t - .69) * 34., 1.);
+    for (double x : {-12., 12.})
+      p.drawLine(QPointF(x, -17 - 2 * blink), QPointF(x, -17 + 2 * blink));
+    stroke(ink, 3.1);
+    QPainterPath smile;
+    smile.moveTo(-5, -12);
+    smile.quadTo(0, -5, 5, -12);
+    p.drawPath(smile);
+    p.restore();
+    stroke(frame, 6.5);
+    QPainterPath cart;
+    cart.moveTo(8, 28);
+    cart.lineTo(15, 28);
+    cart.quadTo(20, 28, 21, 34);
+    cart.lineTo(28, 60);
+    cart.quadTo(30, 67, 37, 67);
+    cart.lineTo(87, 67);
+    p.drawPath(cart);
+    for (int x : {41, 75}) {
+      p.setPen(Qt::NoPen);
+      p.setBrush(frame);
+      p.drawEllipse(QPointF(x, 81), 8, 8);
+      p.setBrush(onDark ? ink : Qt::white);
+      p.drawEllipse(
+          QPointF(x + 1.4 * qSin(2 * angle), 81 + 1.4 * qCos(2 * angle)), 3, 3);
+    }
+    p.translate(86, 15);
+    p.scale(.82 + .2 * roll, .82 + .2 * roll);
+    p.setBrush(gold);
+    QPainterPath star;
+    star.moveTo(0, -10);
+    star.quadTo(1, -1, 9, 0);
+    star.quadTo(1, 1, 0, 10);
+    star.quadTo(-1, 1, -9, 0);
+    star.quadTo(-1, -1, 0, -10);
+    p.drawPath(star);
+  }
+};
+
 class Select : public QComboBox {
 public:
   explicit Select(QWidget *parent = nullptr) : QComboBox(parent) {

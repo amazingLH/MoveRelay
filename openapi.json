@@ -54,7 +54,8 @@
                     "type": "string"
                   },
                   "password": {
-                    "description": "8–128 个 UTF-8 字节",
+                    "minLength": 6,
+                    "description": "至少 6 个字符，最多 128 个 UTF-8 字节",
                     "type": "string"
                   },
                   "displayName": {

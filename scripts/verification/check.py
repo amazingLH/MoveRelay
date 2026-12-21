@@ -141,7 +141,7 @@ try:
     else:
         raise RuntimeError('HTTP startup failed')
     if os.environ.get('MR_TEMP_DB') == '1':
-        sample = dict(loginName='liu', password='test12', role='student')
+        sample = dict(loginName='liu', password='test1', role='student')
         status, problem = request('POST', '/api/v1/users', sample)
         assert status == 400 and '密码太短' in problem['error'], (status, problem)
         assert sql("SELECT COUNT(*) FROM users WHERE login_name='liu'").splitlines()[-1] == '0'
@@ -162,7 +162,7 @@ try:
         assert status in expected,(path,status,data)
         return data
     os.environ.update(MOVERELAY_API=f"http://127.0.0.1:{HTTP_PORT}/api/v1",MOVERELAY_EVENTS=f"ws://127.0.0.1:{WS_PORT}/events",MOVERELAY_UI_TEST_USER="rest-a",MOVERELAY_UI_TEST_PASSWORD="rest-a-password")
-    subprocess.run([str(__import__("pathlib").Path(sys.argv[1]).resolve().parent/"MoveRelay.exe"),"--online","--test-ui"],cwd="build",check=True,timeout=10)
+    subprocess.run([str(__import__("pathlib").Path(sys.argv[1]).resolve().parent/"MoveRelay.exe"),"--online","--test-ui"],cwd="build",check=True,timeout=45 if os.getenv("MR_LAYOUT_CHECK") else 10)
     day=str(datetime.date.today()+datetime.timedelta(days=1))
     body=dict(date=day,slot=9,to=1,need=True,helperLimit=2,note="A",durationSlots=1,**{'from':0})
     a=call('orders',token_a,dict(body,preferredCart=3))['orderId']
@@ -218,7 +218,7 @@ try:
     call('orders/'+x+'/pickup',token_b,{},(409,))
     call('orders/1/device',token_a,{'status':'disabled'},(409,))
     if os.environ.get('MR_TEMP_DB') == '1':
-        sample['password'] = 'test1234'
+        sample['password'] = 'test12'
         status, _ = request('POST', '/api/v1/users', sample)
         assert status == 201, status
         assert sql("SELECT display_name FROM users WHERE login_name='liu'").splitlines()[-1] == 'liu'

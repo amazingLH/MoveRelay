@@ -10,6 +10,13 @@
 // Draw directly in the available space so type and markers stay sharp at any
 // DPI.
 class LoginBanner final : public QWidget {
+  ui::RelayMark mark{true,this};
+  void resizeEvent(QResizeEvent *event) override {
+    QWidget::resizeEvent(event);
+    const qreal s=qBound(.75, qMin(width()/520., height()/720.),1.8);
+    const int side=qRound(94*s);
+    mark.setGeometry(qRound(width()*.105-5*s),qRound(height()*.295-69*s),side,side);
+  }
   void paintEvent(QPaintEvent *) override {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
@@ -30,7 +37,7 @@ class LoginBanner final : public QWidget {
       p.drawText(x, y, text);
     };
     label(left, h * .13, 24, "MoveRelay", Qt::white, true);
-    label(left - 2, h * .295, 54, "搬搭子", Qt::white, true);
+    label(left + qRound(98*scale), h * .295, 54, "搬搭子", Qt::white, true);
     label(left, h * .365, 20, "校园搬运互助与推车调度平台", QColor("#c6dfff"));
     p.save();
     p.setClipRect(0, h * .45, w, h);
@@ -637,6 +644,10 @@ public:
       return p;
     };
     auto top = row(root);
+    auto brandMark = new ui::RelayMark(false);
+    brandMark->setFixedSize(40,40);
+    top->addWidget(brandMark);
+    top->setSpacing(8);
     top->addWidget(new QLabel(
         "<b style='font-size:22px;color:#275dda'>MoveRelay</b>　校园服务"));
     summary = new QLabel;
@@ -678,8 +689,8 @@ public:
     password = new QLineEdit;
     login->setPlaceholderText("账号（3–64 位）");
     login->setToolTip("支持英文字母、数字、点、下划线和短横线");
-    password->setPlaceholderText("密码（注册时英文或数字至少 8 位）");
-    password->setToolTip("密码长度为 8–128 个 UTF-8 字节");
+    password->setPlaceholderText("密码（注册时至少 6 位）");
+    password->setToolTip("注册密码至少 6 个字符，最多 128 个 UTF-8 字节");
     password->setEchoMode(QLineEdit::Password);
     for (auto w : {login, password}) {
       fields->addWidget(w);

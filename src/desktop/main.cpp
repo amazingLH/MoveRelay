@@ -93,7 +93,11 @@ int main(int argc, char **argv) {
         desk.connecting("正在连接校园数据库…");
       } else if (stage == "build") {
         failure = "服务端构建失败，请检查 CMake、MSVC 和 PostgreSQL 开发环境。";
-        desk.connecting("正在准备校园服务，首次构建需要一些时间…");
+#ifdef MR_IDE
+        desk.connecting("正在检查依赖并编译 C++ 服务端，首次运行可能稍久…");
+#else
+        desk.connecting("正在加载本地服务端…");
+#endif
       } else if (stage == "starting") {
         failure = "校园服务启动失败，请检查数据库连接和服务端文件。";
         desk.connecting("正在检查预约与车辆服务…");
