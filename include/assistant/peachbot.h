@@ -50,9 +50,9 @@ public:
     setAccessibleName("桃桃助手");
     setToolTip("桃桃助手 · 单击打开，按住左键拖动");
     setCursor(Qt::PointingHandCursor);
-    setFixedSize(72, 72);
+    setFixedSize(106, 106);
     setFocusPolicy(Qt::StrongFocus);
-    dock->setFixedHeight(68);
+    dock->setFixedHeight(102);
     nav->addWidget(dock);
     dock->installEventFilter(this);
     area->installEventFilter(this);
@@ -195,8 +195,8 @@ protected:
     const double t = idle.currentValue().toDouble(), wave = qSin(t * 6.283185);
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.translate(36, 36);
-    p.scale(.69, .69);
+    p.translate(width()/2., height()/2.);
+    p.scale(.99, .99);
     p.setPen(Qt::NoPen);
     p.setBrush(QColor(130, 38, 86, 60));
     p.drawEllipse(QPointF(0, 45), 21 + 3 * wave, 3.);

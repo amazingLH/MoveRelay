@@ -18,7 +18,144 @@ class Companion : public QDialog {
   QTextBrowser *chat;
   QLineEdit *input;
   QPushButton *sendButton;
-  A memory;
+  A memory, threads;
+  int current = -1;
+  QListWidget *history;
+  QLabel *storageStatus;
+  bool readable = true;
+  QString title(int i) const {
+    return threads.at(i).toObject()["title"].toString();
+  }
+  void saveHistory() {
+    if (space.isEmpty())
+      return;
+    if (!readable || !persist(false)) {
+      storageStatus->setText("历史未保存 · 请检查本机存储");
+      storageStatus->show();
+    } else
+      storageStatus->hide();
+  }
+  void refreshList() {
+    QSignalBlocker block(history);
+    int scroll=history->verticalScrollBar()->value();
+    history->clear();
+    for (int i = 0; i < threads.size(); ++i) {
+      auto item = new QListWidgetItem(history);
+      item->setSizeHint(QSize(0, 44));
+      item->setData(Qt::AccessibleTextRole, title(i));
+      auto row = new QWidget;
+      auto line = new QHBoxLayout(row);
+      line->setContentsMargins(12, 3, 4, 3);
+      auto label = new QLabel;
+      label->setTextFormat(Qt::PlainText);
+      label->setText(
+          label->fontMetrics().elidedText(title(i), Qt::ElideRight, 148));
+      label->setToolTip(title(i).toHtmlEscaped());
+      label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      label->setStyleSheet(i == current ? "color:#a51e59;font-weight:bold"
+                                        : "color:#5a4051");
+      auto more = new QPushButton("•••");
+      more->setObjectName("more");
+      more->setAccessibleName(title(i) + " 的操作");
+      more->setToolTip("重命名或删除");
+      more->setFixedSize(36, 32);
+      more->setAutoDefault(false);
+      more->setCursor(Qt::PointingHandCursor);
+      line->addWidget(label, 1);
+      line->addWidget(more);
+      history->setItemWidget(item, row);
+      connect(more, &QPushButton::clicked, this, [this, i, more] {
+        int epoch = generation;
+        QMenu menu(this);
+        menu.setStyleSheet(
+            "QMenu{background:white;color:#523846;border:1px solid "
+            "#f3cede;padding:4px} QMenu::item{padding:8px 24px} "
+            "QMenu::item:selected{background:#ffe2ef;color:#ab215a}");
+        auto rename = menu.addAction("重命名");
+        auto remove = menu.addAction("删除");
+        auto action = menu.exec(more->mapToGlobal(QPoint(0, more->height())));
+        if (!action || epoch != generation)
+          return;
+        if (action == rename) {
+          bool ok = false;
+          auto name = QInputDialog::getText(
+                          this, "重命名", "对话名称（最多 40 个字符）",
+                          QLineEdit::Normal, title(i), &ok,
+                          Qt::Dialog | Qt::WindowCloseButtonHint)
+                          .trimmed();
+          if (!ok || epoch != generation)
+            return;
+          if (name.isEmpty() || name.size() > 40) {
+            QMessageBox::warning(this, "名称无效", "请输入 1 至 40 个字符。");
+            return;
+          }
+          renameThread(i, name);
+        } else if (action == remove &&
+                   QMessageBox::question(
+                       this, "删除对话",
+                       "删除这条对话及全部消息？删除后无法恢复。",
+                       QMessageBox::Yes | QMessageBox::No,
+                       QMessageBox::No) == QMessageBox::Yes &&
+                   epoch == generation)
+          eraseThread(i);
+      });
+    }
+    history->setCurrentRow(current);
+    history->doItemsLayout();history->verticalScrollBar()->setValue(scroll);
+    if(current>=0)history->scrollToItem(history->currentItem());
+  }
+  void renameThread(int i, QString name) {
+    auto t = threads.at(i).toObject();
+    t["title"] = name;
+    threads[i] = t;
+    refreshList();
+    saveHistory();
+  }
+  void eraseThread(int i) {
+    threads.removeAt(i);
+    if (i == current)
+      selectThread(qMin(i, threads.size() - 1));
+    else {
+      if (i < current)
+        --current;
+      refreshList();
+    }
+    saveHistory();
+  }
+  void selectThread(int i) {
+    ++generation;
+    finish();
+    input->clear();
+    chat->clear();
+    current = i;
+    auto t = i < 0 ? O{} : threads.at(i).toObject();
+    memory = t["context"].toArray();
+    refreshList();
+    if (i < 0)
+      welcome();
+    for (auto v : t["messages"].toArray()) {
+      auto m = v.toObject();
+      render(m["content"].toString(), m["role"] == "user");
+    }
+    input->setFocus();
+  }
+  void say(QString msg, bool user = false) {
+    render(msg, user);
+    if (current < 0 && !user)
+      return;
+    if (current < 0) {
+      threads.prepend(O{{"title", msg.simplified().left(40)}});
+      current = 0;
+      refreshList();
+    }
+    auto t = threads.at(current).toObject();
+    auto messages = t["messages"].toArray();
+    messages.append(O{{"role", user ? "user" : "assistant"}, {"content", msg}});
+    t["messages"] = messages;
+    t["context"] = memory;
+    threads[current] = t;
+    saveHistory();
+  }
   int generation = 0;
   QString space;
   QStringList notes;
@@ -34,8 +171,9 @@ class Companion : public QDialog {
     QByteArray bytes =
         load ? prefs.value(memoryKey()).toByteArray()
              : QJsonDocument(O{{"notes", A::fromStringList(notes)},
-                               { "dialog",
-                                 memory }})
+                               {"threads", threads},
+                               { "current",
+                                 current }})
                    .toJson(QJsonDocument::Compact);
     if (bytes.isEmpty())
       return true;
@@ -51,7 +189,16 @@ class Companion : public QDialog {
     LocalFree(out.pbData);
     if (load) {
       auto state = QJsonDocument::fromJson(data).object();
-      memory = state["dialog"].toArray();
+      if (!state["threads"].isArray() && !state["dialog"].isArray())
+        return false;
+      threads = state["threads"].toArray();
+      auto legacy = state["dialog"].toArray();
+      if (!legacy.isEmpty())
+        threads.append(O{{"title", "之前的对话"},
+                         {"messages", legacy},
+                         { "context",
+                           legacy }});
+      current = qBound(-1, state["current"].toInt(0), threads.size() - 1);
       for (auto n : state["notes"].toArray())
         notes << n.toString();
     } else {
@@ -86,7 +233,7 @@ class Companion : public QDialog {
              {"parameters", args}}}}};
   }
 
-  void say(QString msg, bool user = false) {
+  void render(QString msg, bool user = false) {
     auto lines = msg.toHtmlEscaped().split('\n');
     QString html = QString("<p "
                            "style='margin-top:14px;margin-bottom:4px;color:%1;"
@@ -231,10 +378,17 @@ class Companion : public QDialog {
                              "请检查变量名、模型 ID，并确认该模型的计费设置。");
         return;
       }
-      if (!modelId.isEmpty() &&
-          (modelId != model.text() ||
-           host != hosts().at(region.currentIndex()) || variable != env.text()))
+      if (!modelId.isEmpty() && (modelId != model.text() ||
+                                 host != hosts().at(region.currentIndex()) ||
+                                 variable != env.text())) {
         memory = A{};
+        for (int i = 0; i < threads.size(); ++i) {
+          auto t = threads.at(i).toObject();
+          t.remove("context");
+          threads[i] = t;
+        }
+        saveHistory();
+      }
       variable = env.text();
       modelId = model.text();
       host = hosts().at(region.currentIndex());
@@ -342,10 +496,7 @@ class Companion : public QDialog {
     question.replace(QRegularExpression("^正在候补"), "查候补");
     question.replace(QRegularExpression("^我要帮忙"), "加入助搬");
     if (question == "历史对话") {
-      if (memory.isEmpty())
-        say("还没有模型对话。");
-      for (auto m : memory)
-        say(m.toObject()["content"].toString(), m.toObject()["role"] == "user");
+      say("点击左侧历史对话即可切换，点击每行右侧的三个点可以重命名或删除。");
       return;
     }
     if (question.startsWith("记住") || question == "我的偏好") {
@@ -366,7 +517,8 @@ class Companion : public QDialog {
       notes.append(note);
       while (notes.size() > 12)
         notes.removeFirst();
-      say(persist(false) ? "偏好已加密保存在本机。" : "无法保存到本机。");
+      say(readable && persist(false) ? "偏好已加密保存在本机。"
+                                     : "无法保存到本机。");
       return;
     }
     if (question.contains(
@@ -510,8 +662,7 @@ class Companion : public QDialog {
                   memory.append(O{{"role", "assistant"}, {"content", answer}});
                   while (memory.size() > 8)
                     memory.removeFirst();
-                  if (!space.isEmpty())
-                    persist(false);
+
                   say("模型建议（未执行操作）\n" + answer +
                       (facts.isEmpty() ? "" : "\n检索依据\n" + facts));
                 }
@@ -574,41 +725,130 @@ public:
     space.clear();
     notes.clear();
     billing = Local;
-    generation++;
-    memory = A{};
-    input->clear();
-    chat->clear();
-    finish();
-    welcome();
+    threads = A{};
+    readable = true;
+    storageStatus->hide();
+    selectThread(-1);
   }
   void account(QString id) {
     if (id == space)
       return;
     clear();
     space = id;
-    if (!persist(true))
-      say("本机历史不可读");
-    else if (!memory.isEmpty())
-      say("已恢复最近四轮咨询。输入「历史对话」查看。");
+    readable = persist(true);
+    if (!readable) {
+      storageStatus->setText("历史不可读 · 暂停保存");
+      storageStatus->show();
+    }
+    selectThread(current);
+  }
+  int epoch() const { return generation; }
+  void inventoryReply(int stamp, QString text) {
+    if (stamp == generation)
+      say(text);
+  }
+  bool checkHistory() {
+    auto original = space;
+    auto testId = QUuid::createUuid().toString();
+    account(testId);
+    input->setText("帮助");
+    ask();
+    int old = epoch();
+    findChild<QPushButton *>("newChat")->click();
+    inventoryReply(old, "错误的回复");
+    if (chat->toPlainText().contains("错误的回复"))
+      return false;
+    input->setText("我的偏好");
+    ask();
+    renameThread(1, "搬运操作指南");
+    account(testId + "-2");
+    if (history->count())
+      return false;
+    account(testId);
+    bool ok = history->count() == 2 && title(1) == "搬运操作指南";
+    if (ok) {
+      history->setCurrentRow(1);
+      QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+      ok = current == 1 && chat->toPlainText().contains("取消预约") &&
+           grab().save("peach-history.png");
+      eraseThread(1);
+      ok = ok && history->count() == 1 &&
+           chat->toPlainText().contains("还没有偏好");
+      eraseThread(0);
+      ok = ok && current == -1 && history->count() == 0;
+    }
+    prefs.remove(memoryKey());
+    account(original);
+    return ok;
   }
   void result(QString s) {
     if (isVisible())
-      say(s);
+      render(s);
   }
   Companion(QWidget *host, QWidget *area, QBoxLayout *nav, Handler h)
       : QDialog(host), handle(h) {
     setWindowTitle("桃桃  ·  搬搭子助手");
-    resize(480, 570);
+    resize(1080, 760);
+    setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    setWindowFlag(Qt::WindowMaximizeButtonHint, true);
     setStyleSheet(
-        "QDialog{background:#fff5fa} "
-        "QTextBrowser{background:white;border:none;padding:12px;} "
+        "QDialog{background:#fffbfd} "
+        "QTextBrowser{background:white;border:1px solid "
+        "#f6e5ee;border-radius:14px;padding:16px;font-size:15px;} "
         "QLineEdit{background:white;border:1px solid "
         "#f0cfdf;border-radius:12px;padding:10px} "
         "QPushButton{background:#ffe3ef;color:#882653;border:0;border-radius:"
         "9px;padding:9px} QPushButton:hover{background:#ffd2e5} "
         "QPushButton#send{background:#bd356d;color:white}");
-    auto l = new QVBoxLayout(this);
-    l->setContentsMargins(16, 14, 16, 16);
+    auto split = new QHBoxLayout(this);
+    split->setContentsMargins(0, 0, 0, 0);
+    split->setSpacing(0);
+    auto panel = new QFrame;
+    panel->setFixedWidth(236);
+    panel->setObjectName("historyPanel");
+    panel->setStyleSheet(
+        "QFrame#historyPanel{background:#fff0f6;border-right:1px solid "
+        "#f5dce8} QListWidget{background:transparent;border:none;outline:0} "
+        "QListWidget::item{padding:0;border:none;border-radius:9px} "
+        "QListWidget::item:hover{background:#ffe3ef} "
+        "QListWidget::item:selected{border:none;background:#ffd6e7} "
+        "QPushButton#more{background:transparent;padding:0;color:#995673} "
+        "QPushButton#more:hover{background:white} "
+        "QPushButton#newChat{background:#be326c;color:white;font-weight:bold} "
+        "QPushButton#newChat:hover{background:#a52257}");
+    auto side = new QVBoxLayout(panel);
+    side->setContentsMargins(12, 20, 12, 14);
+    side->setSpacing(12);
+    auto fresh = new QPushButton("＋  新建对话");
+    fresh->setObjectName("newChat");
+    fresh->setMinimumHeight(40);
+    side->addWidget(fresh);
+    side->addWidget(new QLabel("<b style='color:#91516e'>　历史对话</b>"));
+    history = new QListWidget;
+    history->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    history->setSpacing(2);
+    history->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    side->addWidget(history, 1);
+    storageStatus = new QLabel;
+    storageStatus->setWordWrap(true);
+    storageStatus->setStyleSheet("color:#ad2454");
+    storageStatus->hide();
+    side->addWidget(storageStatus);
+    split->addWidget(panel);
+    connect(fresh, &QPushButton::clicked, this, [this] { selectThread(-1); });
+    connect(history, &QListWidget::currentRowChanged, this, [this](int row) {
+      if (row >= 0 && row != current) {
+        int stamp = generation;
+        QTimer::singleShot(0, this, [this, row, stamp] {
+          if (stamp == generation && history->currentRow() == row)
+            selectThread(row);
+        });
+      }
+    });
+    auto l = new QVBoxLayout;
+    split->addLayout(l, 1);
+    l->setContentsMargins(18, 16, 18, 18);
+    l->setSpacing(12);
     auto top = new QHBoxLayout;
     l->addLayout(top);
     top->addWidget(new QLabel(
@@ -617,15 +857,21 @@ public:
     auto config = new QPushButton("配置");
     top->addWidget(config);
     connect(config, &QPushButton::clicked, this, [this] { configure(); });
-    auto wipe = new QPushButton("清空");
+    auto wipe = new QPushButton("清空全部");
     top->addWidget(wipe);
     connect(wipe, &QPushButton::clicked, this, [this] {
       if (QMessageBox::question(this, "清空", "清除当前本机历史和偏好？",
                                 QMessageBox::Yes | QMessageBox::No,
                                 QMessageBox::No) == QMessageBox::Yes) {
         auto id = space;
-        if (!space.isEmpty())
+        if (!space.isEmpty()) {
           prefs.remove(memoryKey());
+          prefs.sync();
+          if (prefs.status() != QSettings::NoError) {
+            QMessageBox::warning(this, "清空失败", "本机历史无法删除。");
+            return;
+          }
+        }
         clear();
         space = id;
       }
@@ -640,9 +886,10 @@ public:
     input = new QLineEdit;
     input->setMaxLength(1200);
     input->setPlaceholderText("输入问题，或输入「加入助搬 #3」");
-    bottom->addWidget(input);
+    bottom->addWidget(input, 1);
     sendButton = new QPushButton("发送");
     sendButton->setObjectName("send");
+    sendButton->setMinimumWidth(86);
     bottom->addWidget(sendButton);
     connect(input, &QLineEdit::returnPressed, this, [this] { ask(); });
     connect(sendButton, &QPushButton::clicked, this, [this] { ask(); });
@@ -654,16 +901,22 @@ public:
         ask();
       });
     }
-    auto launcher = new PeachBot(area,nav);
+    shortcuts->addStretch();
+    auto launcher = new PeachBot(area, nav);
     connect(launcher, &QAbstractButton::clicked, this, [=] {
-      if(isVisible()){raise();activateWindow();input->setFocus();return;}
+      if (isVisible()) {
+        raise();
+        activateWindow();
+        input->setFocus();
+        return;
+      }
       auto screen = QGuiApplication::screenAt(launcher->mapToGlobal(QPoint()));
       auto bounds = (screen ? screen : QGuiApplication::primaryScreen())
                         ->availableGeometry();
-      auto pos = launcher->mapToGlobal(QPoint(0, -height() - 35));
-      move(qBound(bounds.left(), pos.x(),
-                  qMax(bounds.left(), bounds.right() - width())),
-           qMax(bounds.top(), pos.y()));
+      resize(size()
+                 .boundedTo(bounds.size() - QSize(36, 78))
+                 .expandedTo(minimumSizeHint()));
+      move(bounds.center() - rect().center());
       show();
       raise();
       activateWindow();

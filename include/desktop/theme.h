@@ -305,7 +305,7 @@ inline const char *theme = R"(
  QFrame#panel:hover,QFrame#panel:focus{border:1px solid #b1c8ee} QPushButton:hover{background:#e6edff}
  QPushButton#primary{background:#245dde;border:1px solid #245dde;color:white;font-weight:600;padding:8px 18px}
  QPushButton#primary:hover{background:#1749bc}
- QPushButton#nav{text-align:left;padding:11px 13px;border-radius:9px;background:transparent;border:0;color:#c9d8ee;font-size:15px}
+ QPushButton#nav{text-align:left;padding:8px 13px;border-radius:9px;background:transparent;border:0;color:#c9d8ee;font-size:15px}
  QPushButton#nav:hover,QPushButton#nav:focus{background:#203c60}
  QPushButton#nav:checked{background:#3067df;color:white;font-weight:600}
  QPushButton:disabled{background:#d9e0ec;color:#657996;border-color:#d9e0ec}

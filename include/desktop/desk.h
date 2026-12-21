@@ -1184,8 +1184,8 @@ public:
                   "请选择今天至七天后，08:00 至 18:00 的整点或半点。");
             api(
                 "/slots?date=" + query["date"].toString(), {},
-                [this, query](O data) {
-                  assistant->result(
+                [this, query, stamp=assistant->epoch()](O data) {
+                  assistant->inventoryReply(stamp,
                       data.value("carts").isArray()
                           ? availability::answer(query, data["carts"].toArray())
                           : QString("服务返回的库存信息不完整。"));
@@ -1388,6 +1388,7 @@ public:
           assistant->setAttribute(Qt::WA_DontShowOnScreen);
           options.first()->click();
           result |= !assistant->isVisible() || actions->isVisible();
+          result |= !assistant->checkHistory();
           reset();
           result |= bot->isVisible() || assistant->isVisible() || actions->isVisible();
           for (auto size :
