@@ -265,7 +265,8 @@ class Companion : public QDialog {
     reason->setMinimumWidth(300);
     layout->addWidget(reason);
     auto closeButton = new QPushButton("知道了");
-    layout->addWidget(closeButton);
+    closeButton->setMinimumWidth(96);
+    layout->addWidget(closeButton, 0, Qt::AlignRight);
     connect(closeButton, &QPushButton::clicked, alert, &QDialog::accept);
     alert->open();
   }

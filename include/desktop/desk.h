@@ -229,6 +229,8 @@ class Desk : public QWidget {
     resolve->hide();
     jobs = A{};
     shown = A{};
+    // Hide unavailable order actions before the stacked layout measures them.
+    adapt();
     model.setStringList({});
     inbox->clear();
     detail->clear();
@@ -749,6 +751,8 @@ public:
       if (retryConnection)
         retryConnection();
     });
+    fields->setAlignment(retryButton, Qt::AlignRight);
+    retryButton->setMinimumWidth(104);
     retryButton->hide();
     connect(password, &QLineEdit::returnPressed, this, [=] { sign(false); });
     for (QWidget *w :
@@ -788,7 +792,7 @@ public:
     nav->addWidget(date);
     nav->addSpacing(13);
     auto group = new QButtonGroup(this);
-    auto page = [=](QString label) {
+    auto page = [=](QString label, QHBoxLayout **actions = nullptr) {
       auto w = new QWidget;
       auto col = new QVBoxLayout(w);
       int index = pages->addWidget(w);
@@ -807,7 +811,14 @@ public:
       col->setSpacing(10);
       auto pageTitle = new QLabel(label);
       pageTitle->setObjectName("pageTitle");
-      col->addWidget(pageTitle);
+      if (actions) {
+        auto heading = row(col);
+        heading->setSpacing(10);
+        heading->addWidget(pageTitle, 1, Qt::AlignVCenter);
+        *actions = heading;
+      } else {
+        col->addWidget(pageTitle);
+      }
       return col;
     };
     auto reserve = page("路线与预约");
@@ -884,8 +895,9 @@ public:
     suggestion = new QLabel;
     suggestion->setWordWrap(true);
     suggestion->setStyleSheet("color:#244e82;font-size:14px;padding:4px 0");
-    reserve->addWidget(suggestion);
     auto submit = row(reserve);
+    submit->setSpacing(10);
+    submit->addWidget(suggestion, 1, Qt::AlignVCenter);
     btn(submit, "推荐偏好", [this] {
       waitingCost = QInputDialog::getInt(this, "推荐权重", "每分钟等待成本",
                                          waitingCost, 0, 50);
@@ -962,6 +974,7 @@ public:
         showDetail();
     });
     auto controls = row(list);
+    controls->addStretch();
     for (auto pair : QStringList{
              "确认补位/confirm", "取车/pickup", "归还/return",
              "核实原地交接/handoff", "取消预约或退出候补/cancel",
@@ -970,6 +983,7 @@ public:
           btn(controls, pair.section('/', 0, 0),
               [=] { action("/" + pair.section('/', 1)); });
     auto verify = row(list);
+    verify->addStretch();
     choices["pass"] = btn(verify, "生成取还码", [this] {
       if (selected.isEmpty())
         return feedback("请先选择本人订单");
@@ -985,6 +999,7 @@ public:
               action("/" + op, {{"code", code}});
           });
     auto tools = row(list);
+    tools->addStretch();
     choices["leave"] =
         btn(tools, "退出助搬", [this] { action("/helpers", {}, "DELETE"); });
     choices["move"] = btn(tools, "按预约页表单改期", [this] {
@@ -1016,7 +1031,8 @@ public:
     sendMessage = btn(chat, "发送", [this] {
       action("/message", {{"message", message->text()}});
     });
-    auto notifications = page("通知中心");
+    QHBoxLayout *notificationsActions = nullptr;
+    auto notifications = page("通知中心", &notificationsActions);
     inbox = new QTextBrowser;
     notifications->addWidget(inbox);
     marker = new QLabel;
@@ -1042,8 +1058,8 @@ public:
           },
           "GET");
     };
-    btn(notifications, "更新通知", reload);
-    btn(notifications, "全部已读", [=] {
+    btn(notificationsActions, "更新通知", reload);
+    btn(notificationsActions, "全部已读", [=] {
       if (marker->text().isEmpty())
         return feedback("暂无可标记的通知");
       api("/orders/" + marker->text() + "/read", {}, [=](O) { reload(); });
@@ -1052,10 +1068,11 @@ public:
       if (i == 2 && !token.isEmpty())
         reload();
     });
-    auto fleetPage = page("车辆与统计");
+    QHBoxLayout *fleetPageActions = nullptr;
+    auto fleetPage = page("车辆与统计", &fleetPageActions);
     stats = new QTextBrowser;
     fleetPage->addWidget(stats);
-    btn(fleetPage, "导出当日脱敏 CSV", [this] {
+    btn(fleetPageActions, "导出当日脱敏 CSV", [this] {
       auto path = QFileDialog::getSaveFileName(this, "导出", "schedule.csv",
                                                "CSV (*.csv)");
       if (path.isEmpty())
@@ -1079,7 +1096,7 @@ public:
       }
       feedback(file.commit() ? "已导出" : "写入失败");
     });
-    admin = btn(fleetPage, "管理员 · 变更车辆状态", [this] {
+    admin = btn(fleetPageActions, "管理员 · 变更车辆状态", [this] {
       int id = QInputDialog::getInt(this, "车辆管理", "车号", 1, 1);
       auto state = QInputDialog::getItem(
           this, "状态", "选择状态",
@@ -1088,13 +1105,14 @@ public:
         api("/orders/" + QString::number(id) + "/device", {{"status", state}},
             [this](O) { refresh(); });
     });
-    auto repairs = page("报修与申诉");
+    QHBoxLayout *repairsActions = nullptr;
+    auto repairs = page("报修与申诉", &repairsActions);
     tickets = new QPlainTextEdit;
     tickets->setReadOnly(true);
     repairs->addWidget(tickets);
-    auto ticketsRow = row(repairs);
+
     for (QString op : QStringList{"report", "appeal"})
-      btn(ticketsRow, op == "report" ? "车辆报修" : "扣分申诉", [this, op] {
+      btn(repairsActions, op == "report" ? "车辆报修" : "扣分申诉", [this, op] {
         bool ok = false;
         int id = QInputDialog::getInt(this, "提交工单",
                                       op == "report" ? "车号" : "逾期订单号", 1,
@@ -1106,7 +1124,7 @@ public:
           api("/orders/" + QString::number(id) + "/" + op,
               {{"message", reason}}, [this](O) { refresh(); });
       });
-    resolve = btn(ticketsRow, "处理工单", [this] {
+    resolve = btn(repairsActions, "处理工单", [this] {
       bool ok = false;
       int id =
           QInputDialog::getInt(this, "处理", "工单号", 1, 1, INT_MAX, 1, &ok);
@@ -1243,6 +1261,13 @@ public:
     for (auto b : side->findChildren<QPushButton *>())
       if (b->text() == "刷新" || b->text() == "退出登录")
         b->setObjectName("secondary");
+    // Only page actions should hug their labels. Navigation and login
+    // buttons keep the widths of their respective panels.
+    for (auto action : pages->findChildren<QPushButton *>()) {
+      action->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+      action->setMinimumWidth(action == sendMessage ? 74 : 104);
+      action->setCursor(Qt::PointingHandCursor);
+    }
     ux::polish(this);
     status = new QLabel;
     status->setObjectName("hint");
@@ -1292,7 +1317,7 @@ public:
         result |= vehicle->currentIndex() != expected ||
                   pages->currentIndex() != 0 || slot->currentIndex() != 4;
         if (qEnvironmentVariableIsSet("MR_LAYOUT_CHECK")) {
-          for (auto size : {QSize(1024, 650), QSize(1366, 768)}) {
+          for (auto size : {QSize(1024, 650), QSize(1366, 768), QSize(2560, 1350)}) {
             resize(size);
             int i = 0;
             for (auto b : group->buttons()) {
@@ -1300,7 +1325,28 @@ public:
               if (b->text() == "互助广场" ||
                   (b->text() == "我的预约" && shown.empty()))
                 result |= message->isVisible() || detail->isVisible();
-              pages->currentWidget()->layout()->activate();
+              auto current = pages->currentWidget();
+              current->layout()->activate();
+              QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+              QPushButton *last = nullptr;
+              for (auto action : current->findChildren<QPushButton *>()) {
+                if (!action->isVisible()) continue;
+                const QRect bounds(action->mapTo(this, QPoint()), action->size());
+                result |= !rect().contains(bounds) ||
+                          action->width() < action->sizeHint().width() ||
+                          action->width() > 260;
+                if (!last || action->x() > last->x()) last = action;
+              }
+              if (last && (current == suggestion->parentWidget() ||
+                           current == inbox->parentWidget() ||
+                           current == stats->parentWidget() ||
+                           current == tickets->parentWidget())) {
+                auto anchor = current == suggestion->parentWidget()
+                                ? suggestion : current->findChild<QLabel *>("pageTitle");
+                result |= !anchor || last->geometry().right() != current->rect().right() ||
+                          qAbs(last->geometry().center().y() -
+                               anchor->geometry().center().y()) > 1;
+              }
               result |= !grab().save(
                   QString("page-%1-%2.png").arg(size.width()).arg(i++));
             }
