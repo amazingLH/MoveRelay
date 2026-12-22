@@ -167,14 +167,15 @@ class Desk : public QWidget {
   int waitingCost = 3, walkCost = 1, relayBonus = 120;
   QString selected;
   using Done = std::function<void(O)>;
-  void api(QString path, O body, Done done, QString method = "POST", Done failed = {}) {
+  void api(QString path, O body, Done done, QString method = "POST", Done failed = {}, QByteArray retryKey = {}) {
     QNetworkRequest req{QUrl(base + path)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     if (!token.isEmpty())
       req.setRawHeader("Authorization", "Bearer " + token.toUtf8());
-    req.setRawHeader(
-        "Idempotency-Key",
-        QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1());
+    const auto key=retryKey.isEmpty()?QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1():retryKey;
+    req.setRawHeader("Idempotency-Key",key);
+    req.setRawHeader("X-Request-Id",key);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
     auto reply =
         method == "GET" ? net.get(req)
         : method == "DELETE"
@@ -191,7 +192,23 @@ class Desk : public QWidget {
       reply->deleteLater();
       if (session != token)
         return;
-      O r = QJsonDocument::fromJson(reply->readAll()).object();
+      auto statusCode=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+      auto doc=QJsonDocument::fromJson(reply->readAll());
+      const bool lost=!statusCode || (statusCode>=200&&statusCode<300&&statusCode!=204&&!doc.isObject());
+      if(lost && method=="POST" && path=="/orders" && retryKey.isEmpty() &&
+         reply->error()!=QNetworkReply::SslHandshakeFailedError){
+        api(path,body,done,method,failed,key);
+        return;
+      }
+      if(lost || (statusCode>=300 && statusCode<400)){
+        if(failed)failed({});
+        else if(path.startsWith("/orders")&&method!="GET"){
+          feedback("请求结果未确认，请先查看我的预约，避免重复操作。请求号 "+QString::fromLatin1(key.left(8)),true);
+          refresh();
+        }else feedback("服务未返回有效结果，请检查连接后重试。",true);
+        return;
+      }
+      O r=doc.object();
       if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() ==
           401)
         reset();
@@ -1180,29 +1197,44 @@ public:
                 when > QDate::currentDate().addDays(7) ||
                 query["begin"].toInt() < 0 || query["end"].toInt() > 20)
               return QString(
-                  "请选择今天至七天后，08:00 至 18:00 的整点或半点。");
-            struct Batch {QMap<QString,A> dates; bool failed=false;};
+                  "请选择今天至七天后，08:00 至 18:00，按半小时预约 30 至 120 分钟。");
+            struct Batch {
+              QMap<QString,A> dates;
+              A jobs;
+              int remaining=0;
+              bool failed=false;
+            };
             auto batch=std::make_shared<Batch>();
-            int days=query["days"].toInt();
-            int stamp=assistant->epoch();
+            const int days=query["days"].toInt();
+            const bool plan=query["plan"].toBool();
+            batch->remaining=days+int(plan);
+            const int stamp=assistant->epoch();
+            auto receive=[this,stamp,query,batch,plan](QString day,O payload){
+              if(batch->failed||stamp!=assistant->epoch())return;
+              const auto rows=payload.value(day.isEmpty()?"jobs":"carts");
+              if(!rows.isArray()){
+                batch->failed=true;
+                assistant->inventoryReply(stamp,"未能获取完整数据，请稍后重试。");
+                return;
+              }
+              if(day.isEmpty())batch->jobs=rows.toArray();
+              else batch->dates.insert(day,rows.toArray());
+              if(--batch->remaining)return;
+              assistant->inventoryReply(stamp,
+                  plan?availability::personalPlan(query,batch->dates,batch->jobs):
+                  query["types"].toBool()?availability::typeAnswer(query,batch->dates):
+                  availability::answer(query,batch->dates.first()));
+            };
             for(int offset=0;offset<days;++offset){
               auto day=when.addDays(offset).toString(Qt::ISODate);
-              auto receive=[this,stamp,day,query,batch,days](O data){
-                if(batch->failed||stamp!=assistant->epoch())return;
-                if(!data["carts"].isArray()){
-                  batch->failed=true;
-                  assistant->inventoryReply(stamp,"未能获取完整库存，请稍后重试。");
-                  return;
-                }
-                batch->dates.insert(day,data["carts"].toArray());
-                if(batch->dates.size()==days)
-                  assistant->inventoryReply(stamp,query["types"].toBool()
-                    ?availability::typeAnswer(query,batch->dates)
-                    :availability::answer(query,batch->dates.first()));
-              };
-              api("/slots?date="+day,{},receive,"GET",receive);
+              auto cb=[receive,day](O payload){receive(day,payload);};
+              api("/slots?date="+day,{},cb,"GET",cb);
             }
-            return QString("正在查询校园库存…");
+            if(plan){
+              auto cb=[receive](O payload){receive({},payload);};
+              api("/dashboard",{},cb,"GET",cb);
+            }
+            return plan?QString("正在核对个人日程和车辆库存…"):QString("正在查询校园库存…");
           }
           if (pending)
             return QString("服务正忙，请稍后再试");

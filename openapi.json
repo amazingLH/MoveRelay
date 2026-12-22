@@ -23,6 +23,14 @@
     }
   ],
   "paths": {
+    "/health/live": {
+      "get": {
+        "servers": [{"url": "/"}],
+        "security": [],
+        "summary": "HTTP process liveness and aggregate counters",
+        "responses": {"200": {"description": "Process-local counts, not a database readiness check"}}
+      }
+    },
     "/users": {
       "post": {
         "summary": "注册",

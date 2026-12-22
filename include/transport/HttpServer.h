@@ -28,6 +28,8 @@ private:
 
   application::BookingExecutorPool &executor_;
   QHash<QTcpSocket *, QByteArray> buffers_;
+  QHash<QTcpSocket *, QElapsedTimer> latency_;
+  quint64 completed_=0, rejected_=0, errors_=0, slow_=0, timedOut_=0;
   QHash<QString, QPair<int, QDateTime>> authAttempts_;
 };
 } // namespace transport

@@ -138,6 +138,13 @@ try:
             time.sleep(.05)
     else:
         raise RuntimeError('HTTP startup failed')
+    status, live = request("GET", "/health/live")
+    assert status == 200 and live["live"] and live["completed"] >= 1
+    for header, expected in [(b"X-Test: " + b"a"*16400,413),
+                             (b"Content-Length: 0\r\nContent-Length: 0",400)]:
+        with socket.create_connection(("127.0.0.1",HTTP_PORT),5) as stream:
+            stream.sendall(b"GET /health/live HTTP/1.1\r\nHost: localhost\r\n"+header+b"\r\n\r\n")
+            assert int(stream.recv(512).split()[1])==expected
     status, _ = request('POST', '/api/v1/users', {'loginName': 'rest-a', 'displayName': 'Rest A',
                                                   'password': 'rest-a-password', 'role': 'student'})
     assert status == 201

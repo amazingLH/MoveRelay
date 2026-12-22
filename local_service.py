@@ -38,7 +38,7 @@ def backend():
             if src.exists():
                 configure.append("-DFETCHCONTENT_SOURCE_DIR_" + name.upper() + "=" + str(src))
         run(*configure)
-    run("cmake", "--build", str(work), "--config", "Release", "--target", "relayd_pg", "--parallel", "4")
+    run("cmake", "--build", str(work), "--config", "Release", "--target", "relayd_pg", "--parallel", "1", "--", "/nr:false")
     return work / "Release/relayd_pg.exe"
 
 
@@ -80,6 +80,7 @@ def supervise():
     http, ws, tcp = ports()
     env = os.environ.copy()
     env.pop("MOVERELAY_TEST_CLOCK", None)
+    env.pop("DASHSCOPE_API_KEY", None)
     env.update(MOVERELAY_DB_HOST="127.0.0.1", MOVERELAY_DB_PORT="18766",
                MOVERELAY_DB_NAME="moverelay_dev", MOVERELAY_DB_USER="mr_local",
                MOVERELAY_DB_PASSWORD=pairs["MR_DB_PASSWORD"],

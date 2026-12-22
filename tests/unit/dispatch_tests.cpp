@@ -1,3 +1,5 @@
+#include "assistant/stream.h"
+#include "assistant/availability.h"
 #include "domain/planner.h"
 #include <cstdio>
 #define CHECK(x)                                                               \
@@ -6,6 +8,40 @@
     return 1;                                                                  \
   }
 int main() {
+  {
+    QByteArray wire=R"(data: {"choices":[{"delta":{"content":"桃桃"}}]}
+
+data: {"choices":[],"usage":{"total_tokens":7}}
+
+data: [DONE]
+
+)";
+    for(int split=0;split<=wire.size();++split){
+      peach::Stream stream;
+      stream.feed(wire.left(split));stream.feed(wire.mid(split));
+      CHECK(!stream.result().isEmpty() && stream.text=="桃桃" && stream.usage["total_tokens"]==7)
+    }
+    peach::Stream tool;
+    tool.feed(R"(data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"campus_action","arguments":"{\"command\":"}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"查候补\"}"}}]}}]}
+)");
+    CHECK(tool.result().isEmpty())
+    tool.feed("data: [DONE]\r\n");
+    CHECK(!tool.result().isEmpty() && tool.name=="campus_action" && QJsonDocument::fromJson(tool.args.toUtf8()).object()["command"]=="查候补")
+    CHECK(!peach::readCommand("取消预约 #1") && peach::readCommand("详情 #1"))
+    peach::Stream damaged;
+    damaged.feed("data: broken\ndata: [DONE]\n");
+    CHECK(damaged.result().isEmpty())
+    const auto query=availability::parse("明天下午规划用车一个小时，平板推车",{});
+    auto day=query["date"].toString();
+    CHECK(query["plan"].toBool()&&query["count"]==2&&query["preferred"]==2)
+    A carts{O{{"cartId",2},{"status","available"},{"occupiedSlots",A{9}}}};
+    A jobs{O{{"helping",true},{"slot",10},{"durationSlots",2},{"date",day}}};
+    auto answer=availability::personalPlan(query,{{day,carts}},jobs);
+    CHECK(answer.contains("14:00")&&!answer.contains("12:00")&&!answer.contains("13:00"))
+    CHECK(availability::parse("明天17:30用车一小时",{})["begin"].toInt()<0)
+    CHECK(availability::parse("明天45分钟",{})["begin"].toInt()<0)
+  }
   A a;
   QStringList log;
   O b{{"op", "book"},

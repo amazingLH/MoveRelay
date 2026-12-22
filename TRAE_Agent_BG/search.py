@@ -1,4 +1,4 @@
-import hashlib,json,math,re
+import json,threading
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import pg8000.native,os
 docs=[
@@ -17,6 +17,22 @@ def db():
 c=db()
 semantic.index(c,docs)
 c.close()
+class LimitedServer(ThreadingHTTPServer):
+ workers=threading.BoundedSemaphore(8)
+ def process_request(self,request,addr):
+  request.settimeout(5)
+  if not self.workers.acquire(False):
+   try:request.sendall(b"HTTP/1.0 503 Busy\r\nContent-Length: 0\r\n\r\n")
+   finally:self.shutdown_request(request)
+   return
+  try:super().process_request(request,addr)
+  except Exception:
+   self.workers.release()
+   raise
+ def process_request_thread(self,request,addr):
+  try:super().process_request_thread(request,addr)
+  finally:self.workers.release()
+
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def reply(self,data):
@@ -28,14 +44,13 @@ class Handler(BaseHTTPRequestHandler):
   try:self.reply({'encoder':'bge-small-zh-v1.5','entries':c.run("SELECT COUNT(*) FROM handbook")[0][0]})
   finally:c.close()
  def do_POST(self):
-  n=int(self.headers.get('Content-Length','0'))
+  try:n=int(self.headers.get('Content-Length','0'))
+  except ValueError:return self.send_error(400)
   if self.path!='/search' or not 0<n<=8192:return self.send_error(400)
   try:
    payload=json.loads(self.rfile.read(n))
    q=payload['query'].strip()
-   if not q or len(q)>1024: raise ValueError()
+   if not q or len(q)>1200: raise ValueError()
   except (KeyError,ValueError,TypeError,AttributeError):return self.send_error(400)
-  c=db()
-  try:self.reply({'hits':semantic.search(c,q)})
-  finally:c.close()
-ThreadingHTTPServer(('0.0.0.0',8763),Handler).serve_forever()
+  self.reply(semantic.search(db,q))
+LimitedServer(('0.0.0.0',8763),Handler).serve_forever()

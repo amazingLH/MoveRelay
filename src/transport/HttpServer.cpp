@@ -45,26 +45,41 @@ bool HttpServer::start(quint16 port) {
     auto socket = nextPendingConnection();
     if (!socket)
       return;
+    if (buffers_.size() >= 256) {
+      ++rejected_;
+      socket->abort();
+      socket->deleteLater();
+      return;
+    }
     buffers_[socket].clear();
     socket->setReadBufferSize(131072);
     connect(socket, &QTcpSocket::readyRead, this,
             [this, socket] { receive(socket); });
     connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
+      latency_.remove(socket);
       buffers_.remove(socket);
       socket->deleteLater();
     });
-    QTimer::singleShot(10000, socket, [socket] {
-      if (socket->state() == QAbstractSocket::ConnectedState)
+    QTimer::singleShot(10000, socket, [this, socket] {
+      if (socket->state() == QAbstractSocket::ConnectedState) {
+        ++timedOut_;
         socket->abort();
+      }
     });
   });
   return true;
 }
 
 void HttpServer::receive(QTcpSocket *socket) {
+  if (!buffers_.contains(socket) || socket->property("dispatched").toBool())
+    return;
+  if (!latency_.contains(socket))
+    latency_[socket].start();
   auto &buffer = buffers_[socket];
   buffer += socket->readAll();
   const auto headerEnd = buffer.indexOf("\r\n\r\n");
+  if (headerEnd > 16384)
+    return respondError(socket, 413, "请求头过大");
   if (headerEnd < 0) {
     if (buffer.size() > 16384)
       respondError(socket, 413, "请求头过大");
@@ -82,9 +97,15 @@ void HttpServer::receive(QTcpSocket *socket) {
   request.url = QUrl::fromEncoded(first[1].toLatin1());
   for (const auto &line : lines) {
     const auto colon = line.indexOf(':');
-    if (colon > 0)
-      request.headers[line.left(colon).trimmed().toLower()] =
-          line.mid(colon + 1).trimmed();
+    if (colon <= 0)
+      return respondError(socket, 400, "无效请求头");
+    auto key = line.left(colon).trimmed().toLower();
+    if (request.headers.contains(key) &&
+        (key == "content-length" || key == "authorization" ||
+         key == "idempotency-key" || key == "x-request-id"))
+      return respondError(socket, 400, "关键请求头重复");
+    request.headers[line.left(colon).trimmed().toLower()] =
+        line.mid(colon + 1).trimmed();
   }
   if (request.headers.contains("transfer-encoding") &&
       request.headers["transfer-encoding"].toLower() != "identity")
@@ -105,6 +126,7 @@ void HttpServer::receive(QTcpSocket *socket) {
       return respondError(socket, 400, "请求体必须是 JSON 对象");
     request.body = document.object();
   }
+  socket->setProperty("dispatched", true);
   route(socket, request);
 }
 
@@ -113,6 +135,20 @@ void HttpServer::respond(QTcpSocket *socket,
                          const QString &requestId) {
   if (!socket)
     return;
+  socket->setProperty("dispatched", true);
+  if (latency_.contains(socket)) {
+    auto ms = latency_.take(socket).elapsed();
+    ++completed_;
+    if (ms >= 1000)
+      ++slow_;
+    if (result.status >= 500)
+      ++errors_;
+    if (result.status == 429 || result.status == 503)
+      ++rejected_;
+    if (ms >= 1000 || result.status >= 500)
+      qWarning() << "HTTP status" << result.status << "elapsed_ms" << ms
+                 << "request" << QUuid(requestId).toString();
+  }
   auto payload = result.response;
   if (!result.ok) {
     payload = O{{"error", result.error}, {"code", result.status}};
@@ -141,8 +177,18 @@ void HttpServer::respondError(QTcpSocket *socket, int status,
 }
 
 bool HttpServer::allowAuthAttempt(const QString &key) {
-  auto &attempt = authAttempts_[key];
   const auto now = QDateTime::currentDateTime();
+  if (authAttempts_.size() >= 256) {
+    for (auto i = authAttempts_.begin(); i != authAttempts_.end();) {
+      if (i.value().second.msecsTo(now) > 60000)
+        i = authAttempts_.erase(i);
+      else
+        ++i;
+    }
+    if (authAttempts_.size() >= 256 && !authAttempts_.contains(key))
+      return false;
+  }
+  auto &attempt = authAttempts_[key];
   if (!attempt.second.isValid() || attempt.second.msecsTo(now) > 60000) {
     attempt.first = 0;
     attempt.second = now;
@@ -175,6 +221,16 @@ void HttpServer::authorize(QTcpSocket *socket, const Request &request,
 
 void HttpServer::route(QTcpSocket *socket, const Request &request) {
   const auto path = request.url.path();
+  if (request.method == "GET" && path == "/health/live") {
+    O metrics{{"live", true},
+              {"connections", buffers_.size()},
+              {"completed", double(completed_)},
+              {"serverErrors", double(errors_)},
+              {"rejected", double(rejected_)},
+              {"slow", double(slow_)},
+              {"timeouts", double(timedOut_)}};
+    return respond(socket, {true, 200, {}, metrics});
+  }
   if (request.method == "POST" &&
       (path == "/api/v1/users" || path == "/api/v1/sessions")) {
     static QQueue<qint64> recent;

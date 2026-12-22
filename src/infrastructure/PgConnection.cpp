@@ -111,7 +111,7 @@ bool PgConnection::open() {
                           "5",
                           "UTF8",
                           "-c TimeZone=UTC -c lock_timeout=5000 -c "
-                          "statement_timeout=15000 -c DateStyle=ISO",
+                          "statement_timeout=7000 -c idle_in_transaction_session_timeout=15000 -c DateStyle=ISO",
                           nullptr};
   handle_ = pg().connectDb(keys, values, 0);
   password.fill(0);

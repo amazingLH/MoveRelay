@@ -53,6 +53,7 @@ MoveRelay/
 │   │   └── ux.h                             // 处理键盘焦点、操作提示与过渡动画
 │   ├── assistant/
 │   │   ├── companion.h                      // 桃桃聊天窗口、模型配置、记忆及工具调用
+│   │   ├── stream.h                         // SSE 增量解析与模型只读命令白名单
 │   │   └── availability.h                   // 解析日期与时长，筛选连续空闲的推车
 │   ├── domain/
 │   │   ├── dispatch.h                       // 定义订单数据、时间格、站点及调度接口
@@ -118,12 +119,29 @@ MoveRelay/
 
 请保管 TRAE_Agent_BG/.env，勿从不同目录重复初始化同一数据卷。日常在 TRAE_Agent_BG 目录执行 docker compose stop 停服，保留数据卷。
 
+## 从一个用车请求读懂系统
+
+在桃桃中输入「明天下午规划用车一小时，平板推车」。桌面端把自然语言解析为日期、半小时格数和车型，异步请求库存与个人日程，等两者都返回后再筛选同一辆车连续空闲且不与本人预约或助搬冲突的区间。最多展示三个可选起点，候选之间可以重叠。此步骤不锁车，点击提交时以 PostgreSQL 事务结果为准。
+
+| 要验证的问题 | 代码入口 | 取舍与边界 |
+|---|---|---|
+| 两台服务同时收到同一时段的预约怎么办 | src/repository/PgBookingRepository.cpp、db/postgres | 库存真值在 PostgreSQL。Redis 提供查询加速，不能单独保证不超卖。用 dual.py 同时读两个实例的最终快照。 |
+| 服务提交后响应丢失怎么办 | include/desktop/desk.h 的 api、仓储 book | 创建预约在无有效响应时最多重试一次，复用同一请求号和幂等键。不同载荷复用键返回冲突。若仍未知，先核对订单，不承诺跨重启自动恢复。 |
+| 如何发现阻塞 | src/transport/HttpServer.cpp、src/infrastructure/PgConnection.cpp | 本地 HTTP 端口 GET /health/live 返回进程级连接、完成、拒绝、错误、慢响应和超时计数。慢响应从首次收到字节到准备回包达到 1 秒计数。存活不代表数据库可用。单条 SQL 最长 7 秒，锁等待 5 秒，多条语句总耗时仍可能超过客户端等待时间。 |
+| 为什么知识查询与查车分开 | include/assistant/availability.h、TRAE_Agent_BG/semantic.py | 库存走业务 API。校园指南用 BGE 向量和中文二元词 BM25 各召回最多 8 条，再按语义、关键词覆盖与标题命中选出最多 3 条。小语料常驻内存，不额外部署搜索集群。 |
+| 为什么不让模型直接改订单 | include/assistant/stream.h、companion.h | 只接受完整响应中的单个只读工具请求。模型提出写操作时拒绝执行。用户直接输入操作后还要复核，权限由服务端验证。 |
+| 如何控制上下文和成本 | Companion::post、ask、cancelPending | 一次问题至多一次云模型请求。SSE 预览不落库，完整回复才保存。若供应商返回用量则显示 token 数。停止等待不能撤销供应商已产生的费用。搜索历史只查本机，不向量化私人对话。 |
+
+当前仅支持有限中文时间表达和单校区数据。个人日程来自业务快照，查询与写入之间可能发生变化。多步查车采用有界并行查询和确定性过滤，未部署外部工具服务、多智能体或自主循环。
+
 ## 验证
 
 在 Release 构建完成后，从仓库根目录运行。集成测试使用独立的临时容器，结束后清理。
 
 ~~~powershell
 ctest --test-dir build -C Release --output-on-failure
+python scripts/verification/retrieval.py  # 需要本机检索容器及 Redis
+$env:MR_LAYOUT_CHECK="1"
 python scripts/verification/probe.py
 python scripts/verification/probe.py test_pg_connection test_pg_booking scripts/verification/dual.py scripts/verification/fault.py
 ~~~
