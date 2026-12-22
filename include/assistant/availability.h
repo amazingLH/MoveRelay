@@ -1,9 +1,30 @@
 #pragma once
 #include "domain/dispatch.h"
 namespace availability {
+inline bool types(const QString &q) {
+  static const QRegularExpression pattern(
+      "车型|车.{0,10}(类型|种类|几种|哪种|型号|款式)|"
+      "(哪些|哪几|什么|几种|哪种|哪款|几类|哪类).{0,10}车|车有哪|车都有什么|"
+      "可用车辆");
+  return q.contains(pattern);
+}
+inline bool inventory(const QString &q) {
+  static const QRegularExpression pattern(
+      "空车|空闲|有车|能约|可约|可预约|可以预约|剩余车辆|哪些时段|哪些时间|有.*"
+      "车.*吗|"
+      "(可用|能用|可以用|能借|可借|能租|能预约|能使用).{0,5}车|车.{0,5}(可用|"
+      "能用|可以用|能借|可借|还能用)");
+  return types(q) || q.contains(pattern);
+}
+inline bool recent(const QString &q) {
+  return q.contains(QRegularExpression(
+             "最近|近期|这几天|这两天|现在|当前|眼下|此刻")) &&
+         !q.contains(QRegularExpression("今天|明天|后天|[0-9]{4}-"));
+}
 inline O parse(QString q, QString selected) {
   auto d = QDate::currentDate();
-  auto day = q.contains("后天")   ? d.addDays(2)
+  auto day = recent(q)            ? d
+             : q.contains("后天") ? d.addDays(2)
              : q.contains("明天") ? d.addDays(1)
              : q.contains("今天") ? d
                                   : QDate::fromString(selected, Qt::ISODate);
@@ -11,6 +32,7 @@ inline O parse(QString q, QString selected) {
   if (iso.hasMatch())
     day = QDate::fromString(iso.captured(1), Qt::ISODate);
   int first = q.contains("下午") ? 8 : 0, last = q.contains("上午") ? 8 : 20;
+  q.replace("十二点", "12点").replace("十一点", "11点").replace("十点", "10点");
   q.replace("两点", "2点");
   for (int i = 1; i < 10; i++)
     q.replace(QString("一二三四五六七八九").mid(i - 1, 1) + "点",
@@ -31,10 +53,60 @@ inline O parse(QString q, QString selected) {
       : q.contains("90分钟")                                                ? 3
       : q.contains("一小时") || q.contains("1小时") || q.contains("60分钟") ? 2
                                                                             : 1;
+  int days = 1;
+  if (recent(q) && !t.hasMatch() &&
+      !q.contains(QRegularExpression("上午|下午|现在|当前|眼下|此刻")))
+    days = q.contains("这两天") ? 2 : 3;
   return {{"date", day.toString(Qt::ISODate)},
+          {"days", days},
+          {"types", types(q) || days > 1},
           {"begin", first},
           {"end", last},
           {"count", count}};
+}
+inline bool freeFor(const O &cart, int start, int count) {
+  if (cart["status"] != "available" || !cart["occupiedSlots"].isArray() ||
+      cart["cartId"].toInt() <= 0)
+    return false;
+  const auto busy = cart["occupiedSlots"].toArray();
+  for (int j = start; j < start + count; ++j)
+    if (busy.contains(j))
+      return false;
+  return true;
+}
+inline QString typeAnswer(const O &query, const QMap<QString, A> &dates) {
+  const int n = query["count"].toInt();
+  const auto now = QDateTime::currentDateTime();
+  QSet<QString> seen;
+  QStringList lines;
+  for (auto it = dates.cbegin(); it != dates.cend(); ++it) {
+    const auto day = QDate::fromString(it.key(), Qt::ISODate);
+    for (int k = query["begin"].toInt();
+         k < query["end"].toInt() && k + n <= 20; ++k) {
+      if (QDateTime(day, QTime(8, 0).addSecs(1800 * k)) <= now)
+        continue;
+      for (const auto &v : it.value()) {
+        auto c = v.toObject();
+        auto name = cartName(c["cartId"].toInt());
+        if (seen.contains(name) || !freeFor(c, k, n))
+          continue;
+        seen.insert(name);
+        lines << QString("%1　%2　%3–%4")
+                     .arg(name, day.toString("MM/dd"), timeAt(k),
+                          timeAt(k + n));
+      }
+    }
+  }
+  QString range = dates.firstKey();
+  if (dates.size() > 1)
+    range += " 至 " + dates.lastKey();
+  range += QString(" · 每次 %1 分钟").arg(n * 30);
+  if (lines.isEmpty())
+    return range + "\n所查时段暂无可约车型，可换个时段再查。";
+  return QString("有 %1 种车型可约，以下是各自最早的空闲时段。\n")
+             .arg(lines.size()) +
+         lines.join("\n") + "\n" + range +
+         "，提交时会再次核验库存和个人时间冲突。";
 }
 inline QString answer(O query, A fleet) {
   QString day = query["date"].toString();
@@ -49,13 +121,7 @@ inline QString answer(O query, A fleet) {
     QStringList cars;
     for (auto v : fleet) {
       auto c = v.toObject();
-      if (c["status"] != "available")
-        continue;
-      bool free = true;
-      for (int j = k; j < k + n; j++)
-        if (c["occupiedSlots"].toArray().contains(j))
-          free = false;
-      if (free)
+      if (freeFor(c, k, n))
         cars << QString::number(c["cartId"].toInt());
     }
     if (!cars.empty())

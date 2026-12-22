@@ -37,7 +37,7 @@ class Companion : public QDialog {
   }
   void refreshList() {
     QSignalBlocker block(history);
-    int scroll=history->verticalScrollBar()->value();
+    int scroll = history->verticalScrollBar()->value();
     history->clear();
     for (int i = 0; i < threads.size(); ++i) {
       auto item = new QListWidgetItem(history);
@@ -101,8 +101,10 @@ class Companion : public QDialog {
       });
     }
     history->setCurrentRow(current);
-    history->doItemsLayout();history->verticalScrollBar()->setValue(scroll);
-    if(current>=0)history->scrollToItem(history->currentItem());
+    history->doItemsLayout();
+    history->verticalScrollBar()->setValue(scroll);
+    if (current >= 0)
+      history->scrollToItem(history->currentItem());
   }
   void renameThread(int i, QString name) {
     auto t = threads.at(i).toObject();
@@ -234,23 +236,32 @@ class Companion : public QDialog {
   }
 
   void render(QString msg, bool user = false) {
-    auto lines = msg.toHtmlEscaped().split('\n');
-    QString html = QString("<p "
-                           "style='margin-top:14px;margin-bottom:4px;color:%1;"
-                           "font-size:13px'><b>%2</b></p>")
-                       .arg(user ? "#52628a" : "#b12762", user ? "你" : "桃桃");
-    for (auto line : lines) {
-      if (line.startsWith("《") && line.contains("》")) {
+    QTextCursor cursor(chat->document());
+    cursor.movePosition(QTextCursor::End);
+    auto paragraph = [&](QString text, bool heading) {
+      QTextBlockFormat block;
+      block.setAlignment(user ? Qt::AlignRight : Qt::AlignLeft);
+      block.setTopMargin(heading ? 16 : 4);
+      if (cursor.position())
+        cursor.insertBlock(block);
+      else
+        cursor.setBlockFormat(block);
+      QTextCharFormat style;
+      style.setForeground(QColor(heading ? (user ? "#52628a" : "#b12762")
+                                         : (user ? "#304e86" : "#293950")));
+      style.setFontWeight(heading ? QFont::Bold : QFont::Normal);
+      cursor.insertText(text, style);
+    };
+    paragraph(user ? "我" : "桃桃", true);
+    for (auto line : msg.split('\\n')) {
+      if (!user && line.startsWith("《") && line.contains("》")) {
         int end = line.indexOf("》");
-        html +=
-            "<p style='margin-top:10px;margin-bottom:3px;color:#92385c'><b>" +
-            line.mid(1, end - 1) + "</b></p>";
+        paragraph(line.mid(1, end - 1), true);
         line = line.mid(end + 1);
       }
-      html += "<p style='margin-top:2px;margin-bottom:5px;color:#293950'>" +
-              line + "</p>";
+      if (!line.isEmpty())
+        paragraph(line, false);
     }
-    chat->append(html);
     chat->verticalScrollBar()->setValue(chat->verticalScrollBar()->maximum());
   }
   enum Billing { Local, Free, Paid };
@@ -521,9 +532,7 @@ class Companion : public QDialog {
                                      : "无法保存到本机。");
       return;
     }
-    if (question.contains(
-            QRegularExpression("空车|空闲|有车|能约|可约|可预约|可以预约|"
-                               "剩余车辆|哪些时段|哪些时间|有.*车.*吗"))) {
+    if (availability::inventory(question)) {
       say(handle("库存", 0, question, false));
       return;
     }
@@ -638,8 +647,7 @@ class Companion : public QDialog {
                            .match(cmd)
                            .hasMatch()) {
                     if (calls.size() == 1 && fn["name"] == "campus_action" &&
-                        cmd.contains(
-                            QRegularExpression("空车|有车|空闲|可约|可预约"))) {
+                        cmd.size() <= 100 && availability::inventory(cmd)) {
                       say(handle("库存", 0, cmd, false));
                       return;
                     }
@@ -751,6 +759,25 @@ public:
     auto original = space;
     auto testId = QUuid::createUuid().toString();
     account(testId);
+    const QString question = "最近能用的车都有哪几种类型";
+    input->setText(question);
+    ask();
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 5000 &&
+           !chat->toPlainText().contains("种车型可约"))
+      QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
+    auto doc = chat->document();
+    bool valid = doc->find(question).blockFormat().alignment().testFlag(
+                     Qt::AlignRight) &&
+                 doc->find("种车型可约")
+                     .blockFormat()
+                     .alignment()
+                     .testFlag(Qt::AlignLeft) &&
+                 chat->toPlainText().contains("推车") &&
+                 grab().save("peach-types.png");
+    if (current >= 0)
+      eraseThread(current);
     input->setText("帮助");
     ask();
     int old = epoch();
@@ -765,7 +792,7 @@ public:
     if (history->count())
       return false;
     account(testId);
-    bool ok = history->count() == 2 && title(1) == "搬运操作指南";
+    bool ok = valid && history->count() == 2 && title(1) == "搬运操作指南";
     if (ok) {
       history->setCurrentRow(1);
       QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);

@@ -167,7 +167,7 @@ class Desk : public QWidget {
   int waitingCost = 3, walkCost = 1, relayBonus = 120;
   QString selected;
   using Done = std::function<void(O)>;
-  void api(QString path, O body, Done done, QString method = "POST") {
+  void api(QString path, O body, Done done, QString method = "POST", Done failed = {}) {
     QNetworkRequest req{QUrl(base + path)};
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     if (!token.isEmpty())
@@ -196,7 +196,8 @@ class Desk : public QWidget {
           401)
         reset();
       if (reply->error() != QNetworkReply::NoError || r.contains("error")) {
-        feedback(r["error"].toString(reply->errorString()), true);
+        if (failed) failed({});
+        else feedback(r["error"].toString(reply->errorString()), true);
         return;
       }
       if (method != "GET" && path != "/users" && path != "/sessions" &&
@@ -1171,8 +1172,6 @@ public:
         this, viewport, nav, [this, group](QString v, int id, QString arg, bool ok) {
           if (token.isEmpty())
             return QString("请先登录");
-          if (pending)
-            return QString("服务正忙，请稍后再试");
           if (v == "库存") {
             auto query = availability::parse(arg, form()["date"].toString());
             auto when =
@@ -1182,17 +1181,31 @@ public:
                 query["begin"].toInt() < 0 || query["end"].toInt() > 20)
               return QString(
                   "请选择今天至七天后，08:00 至 18:00 的整点或半点。");
-            api(
-                "/slots?date=" + query["date"].toString(), {},
-                [this, query, stamp=assistant->epoch()](O data) {
-                  assistant->inventoryReply(stamp,
-                      data.value("carts").isArray()
-                          ? availability::answer(query, data["carts"].toArray())
-                          : QString("服务返回的库存信息不完整。"));
-                },
-                "GET");
+            struct Batch {QMap<QString,A> dates; bool failed=false;};
+            auto batch=std::make_shared<Batch>();
+            int days=query["days"].toInt();
+            int stamp=assistant->epoch();
+            for(int offset=0;offset<days;++offset){
+              auto day=when.addDays(offset).toString(Qt::ISODate);
+              auto receive=[this,stamp,day,query,batch,days](O data){
+                if(batch->failed||stamp!=assistant->epoch())return;
+                if(!data["carts"].isArray()){
+                  batch->failed=true;
+                  assistant->inventoryReply(stamp,"未能获取完整库存，请稍后重试。");
+                  return;
+                }
+                batch->dates.insert(day,data["carts"].toArray());
+                if(batch->dates.size()==days)
+                  assistant->inventoryReply(stamp,query["types"].toBool()
+                    ?availability::typeAnswer(query,batch->dates)
+                    :availability::answer(query,batch->dates.first()));
+              };
+              api("/slots?date="+day,{},receive,"GET",receive);
+            }
             return QString("正在查询校园库存…");
           }
+          if (pending)
+            return QString("服务正忙，请稍后再试");
           if (v == "推荐车辆")
             return suggestion->text();
           if (v.startsWith("查看") || v.startsWith("打开")) {
