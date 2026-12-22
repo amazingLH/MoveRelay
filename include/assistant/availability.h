@@ -12,13 +12,22 @@ inline bool plan(const QString &q) {
   return q.contains(QRegularExpression(
       "安排用车|规划用车|用车方案|避开我的|不冲突|避开冲突|空档|适合我的车"));
 }
+inline bool wantsHelp(const QString &q) {
+  return !q.contains(QRegularExpression("不需要|不用帮|无需|自己搬")) &&
+         q.contains(QRegularExpression(
+             "帮我搬|帮我吗|帮忙|搭把手|帮我一下|帮我抬|有人.{0,6}帮|找人|"
+             "搬运搭子|助搬|人手|帮手|有人接单"));
+}
 inline bool inventory(const QString &q) {
   static const QRegularExpression pattern(
       "空车|空闲|有车|能约|可约|可预约|可以预约|剩余车辆|哪些时段|哪些时间|有.*"
       "车.*吗|"
       "(可用|能用|可以用|能借|可借|能租|能预约|能使用).{0,5}车|车.{0,5}(可用|"
       "能用|可以用|能借|可借|还能用)");
-  return plan(q) || types(q) || q.contains(pattern);
+  return plan(q) || types(q) || q.contains(pattern) ||
+         q.contains(QRegularExpression(
+             "借.{0,5}车|租.{0,4}车|车.{0,6}(能借|可借|借到|能用|还有吗)|"
+             "有推车|有没有.{0,5}车|推车.{0,4}吗|用车.{0,6}吗"));
 }
 inline bool recent(const QString &q) {
   return q.contains(QRegularExpression(
@@ -32,9 +41,19 @@ inline O parse(QString q, QString selected) {
              : q.contains("明天") ? d.addDays(1)
              : q.contains("今天") ? d
                                   : QDate::fromString(selected, Qt::ISODate);
-  auto iso = QRegularExpression("(\\d{4}-\\d\\d-\\d\\d)").match(q);
-  if (iso.hasMatch())
-    day = QDate::fromString(iso.captured(1), Qt::ISODate);
+  // Never silently fall back to the form date for an explicit calendar date.
+  q = q.normalized(QString::NormalizationForm_KC);
+  auto date = QRegularExpression("(?<!\\d)(?:(\\d{4})[年/-])?(\\d{1,2})[月/"
+                                 "-](\\d{1,2})(?:日|号)?(?!\\d)")
+                  .match(q);
+  if (date.hasMatch()) {
+    int month = date.captured(2).toInt(), year = date.captured(1).toInt();
+    if (!year)
+      year = d.year() + int(d.month() == 12 && month == 1);
+    day = QDate(year, month, date.captured(3).toInt());
+  } else if (q.contains(QRegularExpression(
+                 "周[一二三四五六日天]|星期|\\d+[月日号]|大后天|昨天")))
+    day = QDate();
   int first = q.contains("下午") ? 8 : 0, last = q.contains("上午") ? 8 : 20;
   q.replace("十二点", "12点").replace("十一点", "11点").replace("十点", "10点");
   q.replace("两点", "2点");
@@ -58,7 +77,7 @@ inline O parse(QString q, QString selected) {
       : q.contains("一小时") || q.contains("1小时") || q.contains("60分钟") ? 2
                                                                             : 1;
   int days = 1;
-  if (recent(q) && !t.hasMatch() &&
+  if (!date.hasMatch() && recent(q) && !t.hasMatch() &&
       !q.contains(QRegularExpression("上午|下午|现在|当前|眼下|此刻")))
     days = q.contains("这两天") ? 2 : 3;
   if (q.contains("一个半小时") || q.contains("1.5小时"))
@@ -81,6 +100,9 @@ inline O parse(QString q, QString selected) {
     else
       count = value / 30;
   }
+  if (t.hasMatch() &&
+      (q.contains("晚上") || q.contains("凌晨") || q.contains("夜里")))
+    first = -1;
   if (t.hasMatch() && first + count > 20)
     first = -1;
   int preferred = 0;
@@ -89,6 +111,8 @@ inline O parse(QString q, QString selected) {
       preferred = i;
   return {{"date", day.toString(Qt::ISODate)},
           {"plan", plan(q)},
+          {"exact", t.hasMatch()},
+          {"help", wantsHelp(q)},
           {"preferred", preferred},
           {"days", days},
           {"types", types(q) || days > 1},
@@ -105,6 +129,82 @@ inline bool freeFor(const O &cart, int start, int count) {
     if (busy.contains(j))
       return false;
   return true;
+}
+inline QString helpText(const O &job = {}) {
+  if (job.isEmpty())
+    return "预约时选择「助搬人数」，提交后在「我的预约」查看接单进度。";
+  if (!job["need"].toBool())
+    return "这单还没招募帮手。进入「我的预约」，选择该单并点击「发布助搬」。";
+  int count = job["count"].toInt(), limit = qMax(1, job["limit"].toInt());
+  return count
+             ? QString("已有 %1 人接单，计划招募 %2 人。").arg(count).arg(limit)
+             : QString("正在招募 %1 人，目前还没有人接单。").arg(limit);
+}
+inline QString exactAnswer(const O &q, const A &fleet, const A &jobs) {
+  auto day = q["date"].toString();
+  int k = q["begin"].toInt(), n = q["count"].toInt(),
+      preferred = q["preferred"].toInt();
+  bool help = q["help"].toBool();
+  QString span = day + " " + timeAt(k) + "–" + timeAt(k + n);
+  if (QDateTime(QDate::fromString(day, Qt::ISODate),
+                QTime(8, 0).addSecs(k * 1800)) <= QDateTime::currentDateTime())
+    return span + " 已过开始时间，请换一个未来时段。" +
+           (help ? QString("\n• 助搬　") + helpText() : QString());
+  QStringList cars;
+  for (auto v : fleet) {
+    auto c = v.toObject();
+    int id = c["cartId"].toInt();
+    if ((!preferred || id == preferred) && freeFor(c, k, n))
+      cars << QString("%1 号%2").arg(id).arg(cartName(id));
+  }
+  O conflict;
+  for (auto v : jobs) {
+    auto j = v.toObject();
+    if (j["date"] != day || (!j["mine"].toBool() && !j["helping"].toBool()) ||
+        j["state"] == "取消" || j["state"] == "过期" || j["state"] == "完成")
+      continue;
+    int start = j["slot"].toInt();
+    if (start < k + n && start + j["durationSlots"].toInt(1) > k) {
+      conflict = j;
+      break;
+    }
+  }
+  bool own =
+      conflict.value("mine").toBool() && conflict.value("state") == "预约";
+  QString summary, details;
+  if (own) {
+    summary = "你已有重叠预约，请先核对时段";
+    details = QString("订单 #%1　%2–%3，%4")
+                  .arg(conflict.value("id").toInt())
+                  .arg(timeAt(conflict.value("slot").toInt()),
+                       timeAt(endSlot(conflict)),
+                       cartName(conflict.value("cart").toInt()));
+  } else if (!conflict.isEmpty()) {
+    summary = "你在这个时段已有安排，请先核对日程";
+    details = QString("订单 #%1 与本次用车时间冲突。")
+                  .arg(conflict.value("id").toInt());
+  } else if (cars.isEmpty()) {
+    summary = preferred ? "所选车型暂无空车" : "这个时段暂无空车";
+    details = preferred ? "可切换到自动选车或更换时段。"
+                        : "可换个时间，或在满车时提交候补。";
+  } else {
+    summary = QString("有 %1 辆车可约").arg(cars.size());
+    details = cars.join("、") + "。";
+  }
+  if (help) {
+    if (own && conflict.value("count").toInt() > 0)
+      summary += "，已有同学接单";
+    else if (own && conflict.value("need").toBool())
+      summary += "，还没人接单";
+    else
+      summary += "，助搬要等同学接单";
+  }
+  QString answer = summary + "。\n• 用车　" + span + "\n• 详情　" + details;
+  if (help)
+    answer += "\n• 助搬　" + helpText(own ? conflict : O{});
+  if (conflict.isEmpty() && !cars.isEmpty())
+    answer += "\n• 下一步　在「路线与预约」确认并提交，当前未锁车。";
+  return answer;
 }
 // Each candidate must fit one cart and the user's entire contiguous interval.
 inline QString personalPlan(const O &query, const QMap<QString, A> &dates,
@@ -154,7 +254,7 @@ inline QString personalPlan(const O &query, const QMap<QString, A> &dates,
              .arg(skipped) +
          (options.isEmpty()
               ? QString("没有符合条件的时段，请更换车型、日期或缩短时长。")
-              : options.join("\n") +
+              : "• " + options.join("\n• ") +
                     "\n请在路线与预约里选择方案，提交时会再次校验。");
 }
 inline QString typeAnswer(const O &query, const QMap<QString, A> &dates) {
@@ -189,7 +289,7 @@ inline QString typeAnswer(const O &query, const QMap<QString, A> &dates) {
     return range + "\n所查时段暂无可约车型，可换个时段再查。";
   return QString("有 %1 种车型可约，以下是各自最早的空闲时段。\n")
              .arg(lines.size()) +
-         lines.join("\n") + "\n" + range +
+         "• " + lines.join("\n• ") + "\n" + range +
          "，提交时会再次核验库存和个人时间冲突。";
 }
 inline QString answer(O query, A fleet) {
@@ -213,8 +313,27 @@ inline QString answer(O query, A fleet) {
       lines << timeAt(k) + "–" + timeAt(k + n) + "  " + cars.join("、") +
                    " 号车";
   }
-  return day + " · 校园库存" + "\n" +
-         (lines.empty() ? "该范围暂无可约车辆，可换时段或查看候补。"
-                        : lines.join("\n") + "\n提交时再核验车位及个人冲突。");
+  if (lines.isEmpty())
+    return day + " 所查范围暂无可约车辆，可换个时间或查看候补。";
+  auto summary = QString("%1 有 %2 个可选起点，每次用车 %3 分钟。")
+                     .arg(day)
+                     .arg(lines.size())
+                     .arg(n * 30);
+  return summary + "\n• " + lines.join("\n• ");
+}
+inline QString describe(const O &q, const QMap<QString, A> &dates,
+                        const A &jobs) {
+  if (dates.isEmpty())
+    return "未能获取库存，请稍后重试。";
+  if (q["exact"].toBool())
+    return exactAnswer(q, dates.first(), jobs);
+  auto result = q["plan"].toBool()    ? personalPlan(q, dates, jobs)
+                : q["types"].toBool() ? typeAnswer(q, dates)
+                                      : answer(q, dates.first());
+  if (q["help"].toBool()) {
+    int i = result.indexOf('\n');
+    result.insert(i < 0 ? result.size() : i, "\n• 助搬　" + helpText());
+  }
+  return result;
 }
 } // namespace availability

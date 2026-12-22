@@ -32,6 +32,21 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
     peach::Stream damaged;
     damaged.feed("data: broken\ndata: [DONE]\n");
     CHECK(damaged.result().isEmpty())
+    QString prompt="我12月23日下午三点半借个推车，能借到吗，然后有人能帮我吗";
+    auto parsed=availability::parse(prompt,"2026-12-26");
+    CHECK(availability::inventory(prompt)&&parsed["help"].toBool()&&parsed["exact"].toBool())
+    CHECK(parsed["date"].toString().endsWith("-12-23")&&parsed["begin"]==15)
+    CHECK(availability::parse("2月31日借车","2026-12-26")["date"].toString().isEmpty())
+    auto future=QDate::currentDate().addDays(1).toString(Qt::ISODate);
+    parsed["date"]=future;
+    A freeCars{O{{"cartId",1},{"status","available"},{"occupiedSlots",A{}}}};
+    auto reply=availability::exactAnswer(parsed,freeCars,{});
+    CHECK(reply.contains("1 辆")&&reply.contains("15:30–16:00")&&reply.contains("等同学接单"))
+    CHECK(availability::exactAnswer(parsed,{},{}).contains("暂无空车"))
+    O existing{{"date",future},{"mine",true},{"state","预约"},{"slot",15},{"durationSlots",1},{"cart",1},{"need",true},{"limit",2},{"count",1},{"id",7}};
+    CHECK(availability::exactAnswer(parsed,{},A{existing}).contains("已有 1 人接单"))
+    existing["count"]=0;
+    CHECK(availability::exactAnswer(parsed,{},A{existing}).contains("还没有人接单"))
     const auto query=availability::parse("明天下午规划用车一个小时，平板推车",{});
     auto day=query["date"].toString();
     CHECK(query["plan"].toBool()&&query["count"]==2&&query["preferred"]==2)

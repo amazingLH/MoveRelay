@@ -1206,7 +1206,7 @@ public:
             };
             auto batch=std::make_shared<Batch>();
             const int days=query["days"].toInt();
-            const bool plan=query["plan"].toBool();
+            const bool plan=query["plan"].toBool()||query["exact"].toBool();
             batch->remaining=days+int(plan);
             const int stamp=assistant->epoch();
             auto receive=[this,stamp,query,batch,plan](QString day,O payload){
@@ -1220,10 +1220,7 @@ public:
               if(day.isEmpty())batch->jobs=rows.toArray();
               else batch->dates.insert(day,rows.toArray());
               if(--batch->remaining)return;
-              assistant->inventoryReply(stamp,
-                  plan?availability::personalPlan(query,batch->dates,batch->jobs):
-                  query["types"].toBool()?availability::typeAnswer(query,batch->dates):
-                  availability::answer(query,batch->dates.first()));
+              assistant->inventoryReply(stamp,availability::describe(query,batch->dates,batch->jobs));
             };
             for(int offset=0;offset<days;++offset){
               auto day=when.addDays(offset).toString(Qt::ISODate);
