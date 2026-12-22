@@ -1,3 +1,4 @@
+#include "assistant/booking.h"
 #include "assistant/stream.h"
 #include "assistant/availability.h"
 #include "domain/planner.h"
@@ -32,6 +33,16 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
     peach::Stream damaged;
     damaged.feed("data: broken\ndata: [DONE]\n");
     CHECK(damaged.result().isEmpty())
+    peach::Proposal draft;
+    CHECK(!peach::Proposal::wantsBooking("我想查一下明天有没有车"))
+    CHECK(peach::Proposal::wantsBooking("帮我预约"))
+    CHECK(draft.update("明天上午十点十分我要借用一个推车，然后有没有人能帮我推一下",true).contains("10:30"))
+    CHECK(!draft.ready&&!draft.body.contains("slot"))
+    CHECK(draft.update("改到十点半",false).contains("起点"))
+    CHECK(draft.update("南门到松园宿舍，需要2人助搬",false).contains("确认预约"))
+    CHECK(draft.ready&&draft.body.value("slot")==5&&draft.body.value("helperLimit")==2)
+    draft.clear();
+    CHECK(!draft.ready&&draft.body.isEmpty())
     QString prompt="我12月23日下午三点半借个推车，能借到吗，然后有人能帮我吗";
     auto parsed=availability::parse(prompt,"2026-12-26");
     CHECK(availability::inventory(prompt)&&parsed["help"].toBool()&&parsed["exact"].toBool())

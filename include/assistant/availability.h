@@ -60,16 +60,38 @@ inline O parse(QString q, QString selected) {
   for (int i = 1; i < 10; i++)
     q.replace(QString("一二三四五六七八九").mid(i - 1, 1) + "点",
               QString::number(i) + "点");
-  auto t = QRegularExpression("(\\d{1,2})(?:点|:|：)(半|\\d{1,2})?").match(q);
+  auto t = QRegularExpression("(\\d{1,2})(?:点|:|：)(半|\\d{1,2}|["
+                              "零一二三四五六七八九十两]+(?=分))?")
+               .match(q);
+  QString timeError;
   if (t.hasMatch()) {
-    int h = t.captured(1).toInt(),
-        m = t.captured(2) == "半" ? 30 : t.captured(2).toInt();
+    int h = t.captured(1).toInt();
+    QString raw = t.captured(2);
+    bool ok = false;
+    int m = raw.toInt(&ok);
+    if (raw == "半")
+      m = 30;
+    else if (!ok && !raw.isEmpty()) {
+      auto digits = QString("零一二三四五六七八九");
+      int pos = raw.indexOf("十");
+      m = pos < 0 ? digits.indexOf(raw.back())
+                  : 10 * (pos ? digits.indexOf(raw[0]) : 1) +
+                        (raw.endsWith("十") ? 0 : digits.indexOf(raw.back()));
+    }
     if (h < 12 && q.contains("下午"))
       h += 12;
     first = (h - 8) * 2 + (m == 30);
     last = first + 1;
-    if (m != 0 && m != 30)
+    if (m != 0 && m != 30) {
       first = -1;
+      if (h >= 8 && h < 18 && m > 0 && m < 60) {
+        int next = (h - 8) * 2 + 1 + int(m > 30);
+        timeError = QString("%1 无法作为预约起点，只能选整点或半点。")
+                        .arg(QTime(h, m).toString("HH:mm"));
+        timeError += next < 20 ? "可回复「改到" + timeAt(next) + "」继续。"
+                               : "请换一天或选择更早时段。";
+      }
+    }
   }
   int count =
       q.contains("两小时") || q.contains("2小时")                           ? 4
@@ -112,6 +134,7 @@ inline O parse(QString q, QString selected) {
   return {{"date", day.toString(Qt::ISODate)},
           {"plan", plan(q)},
           {"exact", t.hasMatch()},
+          {"timeError", timeError},
           {"help", wantsHelp(q)},
           {"preferred", preferred},
           {"days", days},

@@ -213,11 +213,11 @@ class Desk : public QWidget {
           401)
         reset();
       if (reply->error() != QNetworkReply::NoError || r.contains("error")) {
-        if (failed) failed({});
+        if (failed) failed(r);
         else feedback(r["error"].toString(reply->errorString()), true);
         return;
       }
-      if (method != "GET" && path != "/users" && path != "/sessions" &&
+      if (!failed && method != "GET" && path != "/users" && path != "/sessions" &&
           !path.endsWith("/pass"))
         feedback(r.contains("ticket") ? "工单已保存 #" + r["ticket"].toString()
                  : path.endsWith("/read")   ? "通知已标记为已读"
@@ -1189,6 +1189,27 @@ public:
         this, viewport, nav, [this, group](QString v, int id, QString arg, bool ok) {
           if (token.isEmpty())
             return QString("请先登录");
+          if(v=="订单进度"){
+            int stamp=assistant->epoch();
+            auto cb=[this,id,stamp](O response){
+              if(!response.value("jobs").isArray()){
+                assistant->inventoryReply(stamp,"暂时无法读取订单，请稍后重试。");return;
+              }
+              QStringList records;
+              for(auto item:response.value("jobs").toArray()){
+                const auto j=item.toObject();
+                if(!j["mine"].toBool()||(id&&j["id"].toInt()!=id))continue;
+                auto state=j["state"].toString();
+                if(!id&&QStringList{"完成","取消","过期"}.contains(state))continue;
+                QString description=state=="预约"?availability::helpText(j):state;
+                records<<"• "+j["date"].toString()+" "+label(j)+"　"+description;
+                if(records.size()==5)break;
+              }
+              assistant->inventoryReply(stamp,records.isEmpty()?"没有匹配的个人订单，可在「我的预约」核对。":
+                "已查询「我的预约」，最多展示五条。\n"+records.join("\n"));
+            };
+            api("/dashboard",{},cb,"GET",cb);return QString("正在查询订单进度…");
+          }
           if (v == "库存") {
             auto query = availability::parse(arg, form()["date"].toString());
             auto when =
@@ -1233,21 +1254,41 @@ public:
             }
             return plan?QString("正在核对个人日程和车辆库存…"):QString("正在查询校园库存…");
           }
-          if (pending)
-            return QString("服务正忙，请稍后再试");
-          if (v == "推荐车辆")
-            return suggestion->text();
           if (v.startsWith("查看") || v.startsWith("打开")) {
-            for (auto b : group->buttons())
-              if (v.contains(b->text()) ||
-                  ((v.contains("广场") || v.contains("我的预约")) &&
-                   b->text() == "订单与互助")) {
-                b->click();
-                filter->setCurrentIndex(v.contains("广场") ? 1 : 0);
-                assistant->hide();
-                return QString("已打开页面");
+            for(auto b:group->buttons()){
+              if(!v.contains(b->text()))continue;
+              if(!arg.isEmpty()&&(v.contains("预约")||v.contains("广场")||v.contains("时刻表"))){
+                int index=date->findData(arg);if(index>=0)date->setCurrentIndex(index);
               }
+              b->click();
+              if(v.contains("我的预约")||v.contains("广场"))filter->setCurrentIndex(v.contains("广场")?1:0);
+              assistant->hide();raise();activateWindow();return QString("已打开页面");
+            }
             return QString("请使用左侧页面全名");
+          }
+          if(pending)return QString("服务正忙，请稍后再试");
+          if(v=="推荐车辆")return suggestion->text();
+          if(v=="聊天预约"&&ok){
+            const auto body=QJsonDocument::fromJson(arg.toUtf8()).object();
+            int index=date->findData(body["date"].toString());
+            if(index<0)return QString("日期已不可用，请重新指定预约时间。");
+            int stamp=assistant->epoch();
+            api("/orders",body,[this,index,stamp](O r){
+              bool waiting=r.value("state")=="waitlisted";
+              QString id=r.value("orderId").toVariant().toString();
+              QString text=waiting?"已加入候补，尚未分配车辆。":"预约成功。";
+              if(id.isEmpty())text="提交结果待核对。";
+              else text+="　订单 #"+id;
+              text+="\n• 进入「我的预约」查看订单及助搬进度。";
+              if(stamp==assistant->epoch()){
+                date->setCurrentIndex(index);selected=id;
+              }
+              assistant->submitted(stamp,text);refresh();
+            },"POST",[this,stamp](O error){
+              assistant->submitted(stamp,error.value("error").toString("提交结果未确认，请先核对「我的预约」，避免重复提交。"));
+              refresh();
+            });
+            return QString("正在提交预约");
           }
           return agentRoute(
               v, id, arg, ok, jobs, form(), true,
@@ -1431,6 +1472,8 @@ public:
           options.first()->click();
           result |= !assistant->isVisible() || actions->isVisible();
           result |= !assistant->checkHistory();
+          if(qEnvironmentVariable("MR_TEMP_DB")=="1")
+            result |= assistant->isVisible()||pages->currentIndex()!=1||filter->currentIndex()!=0;
           reset();
           result |= bot->isVisible() || assistant->isVisible() || actions->isVisible();
           for (auto size :

@@ -1,5 +1,6 @@
 #pragma once
 #include "assistant/availability.h"
+#include "assistant/booking.h"
 #include "assistant/peachbot.h"
 #include "assistant/stream.h"
 #include "desktop/theme.h"
@@ -18,6 +19,8 @@ class Companion : public QDialog {
   QNetworkAccessManager net;
   QSettings prefs{"MoveRelay", "Assistant"};
   QTextBrowser *chat;
+  peach::Proposal proposal;
+  QString linkedDay;
   QPointer<QNetworkReply> ongoing;
   QLabel *progress;
   QPushButton *stop;
@@ -139,6 +142,8 @@ class Companion : public QDialog {
   }
   void selectThread(int i) {
     cancelPending();
+    proposal.clear();
+    linkedDay.clear();
     input->clear();
     chat->clear();
     current = i;
@@ -149,12 +154,13 @@ class Companion : public QDialog {
       welcome();
     for (auto v : t["messages"].toArray()) {
       auto m = v.toObject();
-      render(m["content"].toString(), m["role"] == "user");
+      render(m["content"].toString(), m["role"] == "user",
+             m.value("day").toString());
     }
     input->setFocus();
   }
   void say(QString msg, bool user = false) {
-    render(msg, user);
+    render(msg, user, linkedDay);
     if (current < 0 && !user)
       return;
     if (current < 0) {
@@ -164,7 +170,9 @@ class Companion : public QDialog {
     }
     auto t = threads.at(current).toObject();
     auto messages = t["messages"].toArray();
-    messages.append(O{{"role", user ? "user" : "assistant"}, {"content", msg}});
+    messages.append(O{{"role", user ? "user" : "assistant"},
+                      {"content", msg},
+                      {"day", linkedDay}});
     t["messages"] = messages;
     t["context"] = memory;
     threads[current] = t;
@@ -245,7 +253,7 @@ class Companion : public QDialog {
              {"parameters", args}}}}};
   }
 
-  void render(QString msg, bool user = false) {
+  void render(QString msg, bool user = false, QString day = {}) {
     QTextCursor cursor(chat->document());
     cursor.movePosition(QTextCursor::End);
     bool first = true;
@@ -269,7 +277,28 @@ class Companion : public QDialog {
       style.setForeground(QColor(heading ? (user ? "#52628a" : "#b12762")
                                          : (user ? "#304e86" : "#293950")));
       style.setFontWeight(heading || summary ? QFont::Bold : QFont::Normal);
-      cursor.insertText(text, style);
+      if (user) {
+        cursor.insertText(text, style);
+        return;
+      }
+      static const QRegularExpression jump(
+          "[「【\\[]?(路线与预约|我的预约|互助广场|通知中心|车辆与统计|"
+          "报修与申诉|用车时刻表)[」】\\]]?");
+      auto it = jump.globalMatch(text);
+      int offset = 0;
+      while (it.hasNext()) {
+        auto m = it.next();
+        cursor.insertText(text.mid(offset, m.capturedStart() - offset), style);
+        auto link = style;
+        link.setAnchor(true);
+        link.setAnchorHref("page:" + m.captured(1) +
+                           (day.isEmpty() ? QString() : "?day=" + day));
+        link.setForeground(QColor("#bd2768"));
+        link.setFontUnderline(true);
+        cursor.insertText(m.captured(), link);
+        offset = m.capturedEnd();
+      }
+      cursor.insertText(text.mid(offset), style);
     };
     paragraph(user ? "我" : "桃桃", true);
     for (auto line : msg.split('\n')) {
@@ -283,8 +312,7 @@ class Companion : public QDialog {
     }
     chat->verticalScrollBar()->setValue(chat->verticalScrollBar()->maximum());
   }
-  enum Billing { Local, Free, Paid };
-  Billing billing = Local;
+  bool cloud = false;
   QString variable, modelId, host;
   static QStringList hosts() {
     return {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
@@ -307,9 +335,11 @@ class Companion : public QDialog {
     if (code.isEmpty())
       code = response.value("code").toString();
     if (code == "AllocationQuota.FreeTierOnly")
-      return "当前免费模型额度已耗尽或已过期，请更换模型。已停止云端调用，不会"
+      return "该模型免费额度已耗尽或已过期，请更换其他模型。已停止云端调用，不"
+             "会"
              "自动切换为付费。";
-    if (code == "Arrearage" || code == "InsufficientBalance" || status == 402)
+    if (code == "AccountOverdue" || code == "Arrearage" ||
+        code == "InsufficientBalance" || status == 402)
       return "百炼账号欠费或余额不足，已停止云端调用。请检查账户后重新配置。";
     if (status == 401 || code == "InvalidApiKey")
       return "百炼身份验证失败，请检查环境变量与接入地域。";
@@ -330,10 +360,10 @@ class Companion : public QDialog {
       return;
     }
     QDialog box(this);
-    box.setWindowTitle("桃桃 · 百炼模型与计费");
-    box.setMinimumWidth(430);
+    box.setWindowTitle("桃桃 · 百炼模型配置");
+    box.setMinimumWidth(540);
     auto form = new QFormLayout(&box);
-    ui::Select region, mode;
+    ui::Select region;
     region.addItems({"北京", "新加坡", "中国香港", "美国（弗吉尼亚）"});
     region.setCurrentIndex(
         qMax(0, hosts().indexOf(prefs.value("dashHost").toString())));
@@ -361,51 +391,39 @@ class Companion : public QDialog {
     };
     connect(&env, &QLineEdit::textChanged, &box, check);
     check();
-    mode.addItems({"仅本地 · 不调用百炼", "仅免费 · 需控制台开启用完即停",
-                   "允许按量付费"});
-    mode.setCurrentIndex(int(billing));
-    QCheckBox confirmed;
+    QLabel endpoint;
+    endpoint.setTextInteractionFlags(Qt::TextSelectableByMouse);
+    endpoint.setStyleSheet("color:#985171;font-size:12px");
     auto update = [&] {
-      confirmed.setChecked(false);
-      confirmed.setVisible(mode.currentIndex() != Local);
-      confirmed.setText(mode.currentIndex() == Free
-                            ? "我已为该模型开启「免费额度用完即停」"
-                            : "我同意该模型按量计费，可能产生欠费");
-      info.setText(mode.currentIndex() == Local
-                       ? "仅使用本地检索和业务指令。"
-                       : (mode.currentIndex() == Free
-                              ? QString("客户端不能核实云端开关。未开启时可能扣"
-                                        "费，额度到期或耗尽后请更换模型。")
-                              : QString("按百炼账户实际规则结算。余额为零时不保"
-                                        "证立即停费。")) +
-                             "\n本次会话将向百炼发送咨询问题、最近对话、偏好和"
-                             "规则。切换配置需重新确认。");
+      endpoint.setText("https://" + hosts().at(region.currentIndex()) +
+                       "/compatible-mode/v1/chat/completions");
+      info.setText(model.text().isEmpty()
+                       ? "未填写模型 ID，仅使用本地功能。"
+                       : "校园业务与规则优先在本地处理。其他咨询按需发送问题、"
+                         "对话上下文和偏好到百炼，可能产生费用。免费额度用完即"
+                         "停需在百炼控制台开启。");
     };
     form->addRow("百炼地域", &region);
+    form->addRow("接口地址", &endpoint);
     form->addRow("环境变量名", &env);
     form->addRow(&detected);
     form->addRow("模型 ID", &model);
-    form->addRow("调用方式", &mode);
     form->addRow(&info);
-    form->addRow(&confirmed);
-    connect(&mode, QOverload<int>::of(&QComboBox::currentIndexChanged), &box,
-            update);
     connect(&region, QOverload<int>::of(&QComboBox::currentIndexChanged), &box,
             update);
-    connect(&env, &QLineEdit::textChanged, &box, update);
     connect(&model, &QLineEdit::textChanged, &box, update);
     update();
     QDialogButtonBox buttons(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    buttons.button(QDialogButtonBox::Save)->setText("保存");
+    buttons.button(QDialogButtonBox::Cancel)->setText("取消");
     form->addRow(&buttons);
     connect(&buttons, &QDialogButtonBox::rejected, &box, &QDialog::reject);
     connect(&buttons, &QDialogButtonBox::accepted, &box, [&] {
-      auto selected = Billing(mode.currentIndex());
-      if (selected != Local &&
+      if (!model.text().isEmpty() &&
           (!validVariable(env.text()) || !validModel(model.text()) ||
-           qEnvironmentVariableIsEmpty(env.text().toLatin1().constData()) ||
-           !confirmed.isChecked())) {
-        QMessageBox::warning(&box, "未启用",
-                             "请检查变量名、模型 ID，并确认该模型的计费设置。");
+           qEnvironmentVariableIsEmpty(env.text().toLatin1().constData()))) {
+        QMessageBox::warning(&box, "未保存",
+                             "请检查模型 ID 和本机密钥环境变量。");
         return;
       }
       if (!modelId.isEmpty() && (modelId != model.text() ||
@@ -422,21 +440,21 @@ class Companion : public QDialog {
       variable = env.text();
       modelId = model.text();
       host = hosts().at(region.currentIndex());
-      billing = selected;
+      cloud = !modelId.isEmpty();
+      prefs.setValue("autoCloud", cloud);
       prefs.setValue("dashHost", host);
       if (validVariable(variable))
         prefs.setValue("dashVariable", variable);
-      if (validModel(modelId))
-        prefs.setValue("dashModel", modelId);
+      prefs.setValue("dashModel", modelId);
       box.accept();
     });
     if (box.exec() == Accepted)
-      say(billing == Local  ? "已切换到本地模式。"
-          : billing == Free ? "已启用百炼，免费保护由百炼控制台执行。"
-                            : "已允许当前模型按量计费。");
+      say(cloud ? "配置已保存，只有需要时才调用百炼。"
+                : "已停用百炼，本地功能仍可使用。");
   }
   void stopCloud(const QString &text) {
-    billing = Local;
+    cloud = false;
+    prefs.setValue("autoCloud", false);
     progress->clear();
     finish();
     say(text + "\n已切回本地模式。");
@@ -462,8 +480,8 @@ class Companion : public QDialog {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                      QNetworkRequest::ManualRedirectPolicy);
     if (llm) {
-      if (billing == Local || !hosts().contains(host) ||
-          !validVariable(variable) || !validModel(modelId) ||
+      if (!cloud || !hosts().contains(host) || !validVariable(variable) ||
+          !validModel(modelId) ||
           url != QUrl("https://" + host +
                       "/compatible-mode/v1/chat/completions")) {
         stopCloud("百炼配置已变化，请重新确认。");
@@ -587,11 +605,95 @@ class Companion : public QDialog {
     }
     progress->clear();
     say(question, true);
+    question = question.normalized(QString::NormalizationForm_KC).trimmed();
+    if (question == "放弃" || question == "取消草稿" ||
+        question == "取消本次预约") {
+      proposal.clear();
+      say("已放弃草稿，没有修改任何订单。");
+      return;
+    }
+    if (QRegularExpression(
+            "^(确认预约|确认提交|确认|确定预约|确定|提交预约)[。!！]?$")
+            .match(question)
+            .hasMatch()) {
+      if (!proposal.ready || proposal.expired()) {
+        proposal.clear();
+        say("没有待确认的预约。请告诉我时间和路线，例如「帮我预约明天十点南门到"
+            "北门」。");
+        return;
+      }
+      auto dataText = QString::fromUtf8(
+          QJsonDocument(proposal.body).toJson(QJsonDocument::Compact));
+      auto result = handle("聊天预约", 0, dataText, true);
+      if (result == "正在提交预约") {
+        linkedDay = proposal.body.value("date").toString();
+        proposal.clear();
+        sendButton->setEnabled(false);
+        progress->setText(result);
+      } else
+        say(result);
+      return;
+    }
+    if (question.contains(QRegularExpression(
+            "接单了吗|有人接单|助搬进度|接单进度|预约成功了吗|预约情况|"
+            "订单状态|我的订单|预约记录|我有预约吗")) &&
+        !question.contains(QRegularExpression(
+            "借.{0,5}车|用车|有人接单后|怎么|如何|^留言|^申诉|^报修"))) {
+      auto id = QRegularExpression(
+                    "(?:订单|预约|#)\\s*#?([0-9]{1,9})(?![0-9月日号:])")
+                    .match(question)
+                    .captured(1)
+                    .toInt();
+      auto result = handle("订单进度", id, question, false);
+      if (result.startsWith("正在")) {
+        progress->setText(result);
+        sendButton->setEnabled(false);
+        stop->show();
+      } else
+        say(result);
+      return;
+    }
+    const bool booking = peach::Proposal::wantsBooking(question);
+    const bool correction = question.contains(
+        QRegularExpression("^(改到|改成|换到|那就|就选|换成)"));
+    const bool follow =
+        proposal.drafting && question.contains(QRegularExpression(
+                                 "月|点|时|分钟|明天|后天|今天|南门|北门|宿舍|"
+                                 "快递站|助搬|自己搬|推车|帮忙|[0-9]:"));
+    if (booking || follow ||
+        (correction && proposal.age.isValid() && !proposal.expired())) {
+      auto reply = proposal.update(question, booking);
+      if (!reply.isEmpty()) {
+        say(reply);
+        return;
+      }
+      if (proposal.body.contains("slot") &&
+          !proposal.body.value("date").toString().isEmpty()) {
+        auto &b = proposal.body;
+        askInventory(b.value("date").toString() + " " +
+                     timeAt(b.value("slot").toInt()) + " 有车吗 " +
+                     QString::number(b.value("durationSlots").toInt(1) * 30) +
+                     "分钟 " + cartName(b.value("preferredCart").toInt()) +
+                     (b.value("need").toBool() ? "需要助搬" : ""));
+        return;
+      }
+    }
+    if (proposal.ready)
+      proposal.clear();
+
     question.remove(QRegularExpression("^(请帮我|麻烦帮我|帮我|请)"));
     question.replace(QRegularExpression("^取消待助搬"), "撤销助搬");
     question.replace(QRegularExpression("^原地交接"), "核实交接");
     question.replace(QRegularExpression("^正在候补"), "查候补");
     question.replace(QRegularExpression("^我要帮忙"), "加入助搬");
+    question.replace(
+        QRegularExpression(
+            "^取消(?:一下)?(?:我的)?(?:订单|预约单)\\s*#?(\\d+)号?$"),
+        "取消预约 #\\1");
+    question.replace(
+        QRegularExpression(
+            "^确认(?:一下)?(?:订单)?\\s*#?(\\d+)号?(?:补位|候补)$"),
+        "确认补位 #\\1");
     if (question.startsWith("搜索历史")) {
       auto term = question.mid(4).trimmed();
       if (term.isEmpty()) {
@@ -656,6 +758,13 @@ class Companion : public QDialog {
     if (availability::inventory(question) &&
         (!guidance || (timed && needsHelp)) && !question.startsWith("留言") &&
         !question.startsWith("报修") && !question.startsWith("申诉")) {
+      proposal.clear();
+      auto warning = proposal.update(question, false);
+      linkedDay = proposal.body.value("date").toString();
+      if (!warning.isEmpty()) {
+        say(warning);
+        return;
+      }
       askInventory(question);
       return;
     }
@@ -725,13 +834,18 @@ class Companion : public QDialog {
            QString facts = docs.join("\n");
            if (r["source"] == "lexical")
              progress->setText("向量服务暂不可用 · 已使用关键词检索");
-           if (!r["hits"].isArray()) {
+           if (!r["hits"].isArray() && !cloud) {
              say("知识检索未连接，暂不调用模型。仍可查车或查看预约。");
              finish();
              return;
            }
            if (QCoreApplication::arguments().contains("--assistant-shot") ||
-               billing == Local) {
+               !cloud ||
+               (!docs.isEmpty() &&
+                question.contains(QRegularExpression(
+                    "规则|如何|怎么|流程|什么意思|几分钟|多久|条件|在哪")) &&
+                !question.contains(QRegularExpression(
+                    "分析|解释一下|举例|对比|建议|详细|为什么")))) {
              if (docs.empty())
                say("暂时没有找到可靠答案。请补充具体操作、日期或订单号。");
              else {
@@ -898,7 +1012,11 @@ public:
   void clear() {
     space.clear();
     notes.clear();
-    billing = Local;
+    variable = prefs.value("dashVariable", "DASHSCOPE_API_KEY").toString();
+    host = prefs.value("dashHost").toString();
+    modelId = prefs.value("dashModel").toString();
+    cloud = prefs.value("autoCloud", false).toBool() && validModel(modelId) &&
+            hosts().contains(host) && validVariable(variable);
     threads = A{};
     readable = true;
     storageStatus->hide();
@@ -916,6 +1034,13 @@ public:
     }
     selectThread(current);
   }
+  void submitted(int stamp, QString text) {
+    if (stamp != generation)
+      return;
+    finish();
+    progress->clear();
+    say(text);
+  }
   int epoch() const { return generation; }
   void inventoryReply(int stamp, QString text) {
     if (stamp == generation) {
@@ -925,6 +1050,12 @@ public:
     }
   }
   bool checkHistory() {
+    if (!billingError(403,
+                      O{{"error", O{{"code", "AllocationQuota.FreeTierOnly"}}}})
+             .contains("免费额度") ||
+        !billingError(402, {}).contains("余额不足") ||
+        !billingError(429, {}).contains("受限"))
+      return false;
     auto original = space;
     auto testId = QUuid::createUuid().toString();
     account(testId);
@@ -953,7 +1084,9 @@ public:
     while (timer.elapsed() < 5000 && !sendButton->isEnabled())
       QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
     valid = valid && chat->toPlainText().contains("15:30–16:00") &&
-            chat->toPlainText().contains("• 助搬") && chat->document()->find("• 助搬").charFormat().fontWeight()==QFont::Normal &&
+            chat->toPlainText().contains("• 助搬") &&
+            chat->document()->find("• 助搬").charFormat().fontWeight() ==
+                QFont::Normal &&
             grab().save("peach-help.png");
     input->setText("明天下午规划用车一小时");
     ask();
@@ -989,6 +1122,35 @@ public:
            chat->toPlainText().contains("还没有偏好");
       eraseThread(0);
       ok = ok && current == -1 && history->count() == 0;
+    }
+    if (ok && qEnvironmentVariable("MR_TEMP_DB") == "1") {
+      auto submitText = [this](QString text) {
+        input->setText(text);
+        ask();
+      };
+      submitText("明天上午十点十分我要借用一个推车，然后有没有人能帮我推一下");
+      ok = chat->toPlainText().contains("10:10") &&
+           chat->toPlainText().contains("10:30") && !proposal.ready;
+      submitText("改到十点半");
+      submitText("南门到松园宿舍");
+      ok = ok && proposal.ready && proposal.body.value("slot") == 5 &&
+           proposal.body.value("need").toBool();
+      submitText("确认预约");
+      timer.restart();
+      while (timer.elapsed() < 5000 && !sendButton->isEnabled())
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
+      auto link = chat->document()->find("我的预约").charFormat().anchorHref();
+      ok = ok && chat->toPlainText().contains("预约成功") && !proposal.ready &&
+           QUrl(link).path() == "我的预约" &&
+           QUrlQuery(QUrl(link)).queryItemValue("day") ==
+               QDate::currentDate().addDays(1).toString(Qt::ISODate) &&
+           grab().save("peach-booking.png");
+      submitText("查询助搬进度");
+      timer.restart();
+      while (timer.elapsed() < 5000 && !sendButton->isEnabled())
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
+      ok = ok && chat->toPlainText().contains("正在招募 1 人");
+      chat->anchorClicked(QUrl(link));
     }
     prefs.remove(memoryKey());
     account(original);
@@ -1090,6 +1252,13 @@ public:
       }
     });
     chat = new QTextBrowser;
+    chat->setOpenLinks(false);
+    chat->setOpenExternalLinks(false);
+    connect(chat, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
+      if (url.scheme() == "page")
+        handle("打开" + url.path(), 0, QUrlQuery(url).queryItemValue("day"),
+               false);
+    });
     l->addWidget(chat, 1);
 
     auto activity = new QHBoxLayout;
@@ -1133,6 +1302,8 @@ public:
     shortcuts->addStretch();
     auto launcher = new PeachBot(area, nav);
     connect(launcher, &QAbstractButton::clicked, this, [=] {
+      if (isMinimized())
+        showNormal();
       if (isVisible()) {
         raise();
         activateWindow();
