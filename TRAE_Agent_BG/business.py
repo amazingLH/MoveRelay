@@ -24,6 +24,7 @@ SELECT 'CREATE DATABASE moverelay_dev' WHERE NOT EXISTS
     scripts = sorted((stack.parent / "db/postgres").glob("00*.sql"))
     if len(scripts) != 2:
         raise RuntimeError("Missing PostgreSQL migrations")
+    scripts.append(stack.parent / "db/postgres/hunnan.sql")
     sql("moverelay_dev", "BEGIN; SET LOCAL TIME ZONE 'UTC';\n" +
         "\n".join(s.read_text(encoding="utf8") for s in scripts) + """
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;

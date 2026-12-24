@@ -126,6 +126,11 @@ os.environ['MOVERELAY_HTTP_PORT'] = str(HTTP_PORT)
 os.environ['MOVERELAY_WS_PORT'] = str(WS_PORT)
 DATE = str(datetime.date.today() + datetime.timedelta(days=2))
 cleanup()
+import tempfile
+from pathlib import Path
+logdir = tempfile.TemporaryDirectory()
+tracefile = Path(logdir.name) / "http.jsonl"
+os.environ["MOVERELAY_HTTP_LOG"] = str(tracefile)
 proc = subprocess.Popen([sys.argv[1], str(TCP_PORT)], stdout=subprocess.DEVNULL,
                         stderr=None)
 try:
@@ -140,6 +145,16 @@ try:
         raise RuntimeError('HTTP startup failed')
     status, live = request("GET", "/health/live")
     assert status == 200 and live["live"] and live["completed"] >= 1
+    con = http.client.HTTPConnection("127.0.0.1", HTTP_PORT, timeout=5)
+    con.request("GET", "/metrics")
+    metrics = con.getresponse().read()
+    assert b"moverelay_http_completed_total " in metrics and b"moverelay_http_timeouts_total " in metrics
+    con.close()
+    trace = "1af7ac4a-2c47-4400-9099-03c1115ed640"
+    assert request("GET", "/api/v1/orders/123?token=private-test", key=trace)[0] == 401
+    entry = json.loads(tracefile.read_text().splitlines()[-1])
+    assert entry["requestId"] == trace and entry["status"] == 401 and entry["route"] == "orders"
+    assert "private-test" not in tracefile.read_text()
     for header, expected in [(b"X-Test: " + b"a"*16400,413),
                              (b"Content-Length: 0\r\nContent-Length: 0",400)]:
         with socket.create_connection(("127.0.0.1",HTTP_PORT),5) as stream:
@@ -151,9 +166,12 @@ try:
     status, _ = request('POST', '/api/v1/users', {'loginName': 'rest-b', 'displayName': 'Rest B',
                                                   'password': 'rest-b-password', 'role': 'volunteer'})
     assert status == 201
-    status, login_a = request('POST', '/api/v1/sessions', {'loginName': 'rest-a', 'password': 'rest-a-password'})
+    for wrong in ('student','teacher','staff',''):
+        status, denied = request('POST','/api/v1/sessions',dict(loginName='rest-b',password='rest-b-password',role=wrong))
+        assert status == 403 and 'token' not in denied and '身份' in denied['error'], denied
+    status, login_a = request('POST', '/api/v1/sessions', {'loginName': 'rest-a', 'password': 'rest-a-password', 'role': 'student'})
     assert status == 201
-    status, login_b = request('POST', '/api/v1/sessions', {'loginName': 'rest-b', 'password': 'rest-b-password'})
+    status, login_b = request('POST', '/api/v1/sessions', {'loginName': 'rest-b', 'password': 'rest-b-password', 'role': 'volunteer'})
     assert status == 201
     token_a, token_b = login_a['token'], login_b['token']
     key = uid()
@@ -167,11 +185,11 @@ try:
     assert status == 409
     status, _ = request('GET', '/api/v1/orders/' + order_id, token=token_b)
     assert status == 404
-    status, _ = request('POST', '/api/v1/orders/' + order_id + '/helpers', {}, token_b, uid())
+    status, _ = request('POST', '/api/v1/orders/' + order_id + '/helpers', {'phone':'13800000001'}, token_b, uid())
     assert status == 200
     status, _ = request('GET', '/api/v1/orders/' + order_id, token=token_b)
     assert status == 200
-    status, _ = request('POST', '/api/v1/orders/' + order_id + '/helpers', {}, token_b, uid())
+    status, _ = request('POST', '/api/v1/orders/' + order_id + '/helpers', {'phone':'13800000001'}, token_b, uid())
     assert status == 409
     status, _ = request('DELETE', '/api/v1/orders/' + order_id + '/helpers', {}, token_b, uid())
     assert status == 200
@@ -209,5 +227,6 @@ try:
 finally:
     proc.terminate()
     proc.wait()
+    logdir.cleanup()
     cleanup()
 print('REST + WebSocket: sessions, ACL, idempotency, reschedule, helper, pickup/return, replay and live events OK')

@@ -60,7 +60,7 @@ inline void toast(QWidget *parent, QString text, bool error = false) {
   label->setWordWrap(false);
   label->setAttribute(Qt::WA_TransparentForMouseEvents);
   label->setStyleSheet(QString("color:white;background:%1;border:none;border-"
-                               "radius:10px;padding:12px 22px;font-weight:600;")
+                               "radius:10px;padding:13px 24px;font-size:17px;font-weight:600;")
                            .arg(error ? "#a53446" : "#143759"));
   // Measure the styled, unwrapped label including padding before deciding to wrap.
   label->ensurePolished();

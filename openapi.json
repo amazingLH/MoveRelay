@@ -55,7 +55,8 @@
                 "type": "object",
                 "required": [
                   "loginName",
-                  "password"
+                  "password",
+                  "role"
                 ],
                 "properties": {
                   "loginName": {
@@ -71,7 +72,8 @@
                     "type": "string"
                   },
                   "role": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": ["student", "volunteer", "teacher", "staff"]
                   }
                 }
               }
@@ -104,7 +106,8 @@
                 "type": "object",
                 "required": [
                   "loginName",
-                  "password"
+                  "password",
+                  "role"
                 ],
                 "properties": {
                   "loginName": {
@@ -112,6 +115,10 @@
                   },
                   "password": {
                     "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": ["student", "volunteer", "teacher", "staff"]
                   }
                 }
               }
@@ -317,7 +324,9 @@
                   "need": {
                     "type": "boolean"
                   },
-                  "preferredCart": {"type":"integer","minimum":0,"maximum":3,"description":"0 自动分配，1 轻便，2 平板，3 围栏。无空闲时自动改派，候补补位按可用车辆分配。"},
+                  "preferredCart": {"type":"integer","minimum":0,"description":"优先车号，0 自动选车。"},
+                  "requiredCart": {"type":"integer","minimum":0,"description":"指定唯一车号，不可用返回 409。"},
+                  "requiredType": {"type":"integer","enum":[0,1,2,3,10,14,21,25,29,33,37],"description":"0 自动选人力车，1 轻便，2 平板，3 围栏，10 电动三轮车，14 面包车，21 折叠推车，25 爬楼推车，29 电动平板车，33 小型货车，37 厢式货车。"},
                   "helperLimit": {
                     "type": "integer"
                   },
@@ -409,7 +418,9 @@
                   "need": {
                     "type": "boolean"
                   },
-                  "preferredCart": {"type":"integer","minimum":0,"maximum":3,"description":"0 自动分配，1 轻便，2 平板，3 围栏。无空闲时自动改派，候补补位按可用车辆分配。"},
+                  "preferredCart": {"type":"integer","minimum":0,"description":"优先车号，0 自动选车。"},
+                  "requiredCart": {"type":"integer","minimum":0,"description":"指定唯一车号，不可用返回 409。"},
+                  "requiredType": {"type":"integer","enum":[0,1,2,3,10,14,21,25,29,33,37],"description":"0 自动选人力车，1 轻便，2 平板，3 围栏，10 电动三轮车，14 面包车，21 折叠推车，25 爬楼推车，29 电动平板车，33 小型货车，37 厢式货车。"},
                   "helperLimit": {
                     "type": "integer"
                   },
@@ -633,12 +644,14 @@
           }
         },
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["phone"],
                 "properties": {
+                  "phone": {"type":"string","pattern":"^1(?:3[0-9]|4[5-9]|5[0-35-9]|6[2567]|7[0-8]|8[0-9]|9[0-35-9])[0-9]{8}$"},
                   "revision": {
                     "type": "integer"
                   }

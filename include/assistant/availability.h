@@ -24,7 +24,7 @@ inline bool inventory(const QString &q) {
       "车.*吗|"
       "(可用|能用|可以用|能借|可借|能租|能预约|能使用).{0,5}车|车.{0,5}(可用|"
       "能用|可以用|能借|可借|还能用)");
-  return plan(q) || types(q) || q.contains(pattern) ||
+  return q.contains(QRegularExpression("有空|空不空|有没有空|空着|有余车")) || plan(q) || types(q) || q.contains(pattern) ||
          q.contains(QRegularExpression(
              "借.{0,5}车|租.{0,4}车|车.{0,6}(能借|可借|借到|能用|还有吗)|"
              "有推车|有没有.{0,5}车|推车.{0,4}吗|用车.{0,6}吗"));
@@ -33,6 +33,16 @@ inline bool recent(const QString &q) {
   return q.contains(QRegularExpression(
              "最近|近期|这几天|这两天|现在|当前|眼下|此刻")) &&
          !q.contains(QRegularExpression("今天|明天|后天|[0-9]{4}-"));
+}
+inline QRegularExpressionMatch vehicleNumber(const QString &q) {
+  static const QRegularExpression pattern(
+      "([0-9]+) *号 *(?:车|面包车|电动三轮车|推车|轻便推车|平板推车|围栏推车|折叠推车|爬楼推车|电动平板车|小型货车|厢式货车)");
+  return pattern.match(q);
+}
+inline bool matchesVehicle(const O &query,const O &car) {
+  const int id=car["cartId"].toInt();
+  return (!query["number"].toInt() || query["number"]==id) &&
+         (!query["preferred"].toInt() || query["preferred"]==cartType(id));
 }
 inline O parse(QString q, QString selected) {
   auto d = QDate::currentDate();
@@ -43,18 +53,29 @@ inline O parse(QString q, QString selected) {
                                   : QDate::fromString(selected, Qt::ISODate);
   // Never silently fall back to the form date for an explicit calendar date.
   q = q.normalized(QString::NormalizationForm_KC);
+  auto number=vehicleNumber(q);
+  QString calendar=q;
+  if(number.hasMatch()) calendar.remove(number.capturedStart(),number.capturedLength());
   auto date = QRegularExpression("(?<!\\d)(?:(\\d{4})[年/-])?(\\d{1,2})[月/"
                                  "-](\\d{1,2})(?:日|号)?(?!\\d)")
-                  .match(q);
+                  .match(calendar);
+  const auto bareDay=QRegularExpression("(?<!\\d)(\\d{1,2})(?:号|日)(?!教学楼|车)").match(calendar);
   if (date.hasMatch()) {
     int month = date.captured(2).toInt(), year = date.captured(1).toInt();
     if (!year)
       year = d.year() + int(d.month() == 12 && month == 1);
     day = QDate(year, month, date.captured(3).toInt());
-  } else if (q.contains(QRegularExpression(
-                 "周[一二三四五六日天]|星期|\\d+[月日号]|大后天|昨天")))
+  } else if (bareDay.hasMatch()) {
+    day=QDate();
+    for(int i=0;i<=7;++i)
+      if(d.addDays(i).day()==bareDay.captured(1).toInt()) day=d.addDays(i);
+  } else if (calendar.contains(QRegularExpression(
+                 "周[一二三四五六日天]|星期|\\d+[月日号](?!车|教学楼|面包车|电动三轮车|推车)|大后天|昨天")))
     day = QDate();
-  int first = q.contains("下午") ? 8 : 0, last = q.contains("上午") ? 8 : 20;
+  q=calendar;
+  bool evening=q.contains("晚上") || q.contains("今晚");
+  int first=evening?20:q.contains("下午")?8:0;
+  int last=q.contains("上午")?8:q.contains("下午")?20:daySlots;
   q.replace("十二点", "12点").replace("十一点", "11点").replace("十点", "10点");
   q.replace("两点", "2点");
   for (int i = 1; i < 10; i++)
@@ -63,7 +84,7 @@ inline O parse(QString q, QString selected) {
   auto t = QRegularExpression("(\\d{1,2})(?:点|:|：)(半|\\d{1,2}|["
                               "零一二三四五六七八九十两]+(?=分))?")
                .match(q);
-  QString timeError;
+  QString timeError, requestedTime;
   if (t.hasMatch()) {
     int h = t.captured(1).toInt();
     QString raw = t.captured(2);
@@ -78,20 +99,15 @@ inline O parse(QString q, QString selected) {
                   : 10 * (pos ? digits.indexOf(raw[0]) : 1) +
                         (raw.endsWith("十") ? 0 : digits.indexOf(raw.back()));
     }
-    if (h < 12 && q.contains("下午"))
+    if (h < 12 && (q.contains("下午") || q.contains("晚上") || q.contains("今晚")))
       h += 12;
-    first = (h - 8) * 2 + (m == 30);
+    first = (h - 8) * 2 + int(m>=30);
+    if (m<0 || m>59) {
+      first=-1;
+      timeError="分钟应在 00–59 之间，请重新填写时间。";
+    } else if (m%30 && h>=8 && h<22)
+      requestedTime=QTime(h,m).toString("HH:mm");
     last = first + 1;
-    if (m != 0 && m != 30) {
-      first = -1;
-      if (h >= 8 && h < 18 && m > 0 && m < 60) {
-        int next = (h - 8) * 2 + 1 + int(m > 30);
-        timeError = QString("%1 无法作为预约起点，只能选整点或半点。")
-                        .arg(QTime(h, m).toString("HH:mm"));
-        timeError += next < 20 ? "可回复「改到" + timeAt(next) + "」继续。"
-                               : "请换一天或选择更早时段。";
-      }
-    }
   }
   int count =
       q.contains("两小时") || q.contains("2小时")                           ? 4
@@ -111,30 +127,38 @@ inline O parse(QString q, QString selected) {
     count = 4;
   else if (q.contains("一个小时") || q.contains("1个小时"))
     count = 2;
+  else if (q.contains(QRegularExpression("(?<![0-9])[三3]个?小时")))
+    count = 6;
   else if (q.contains(
-               QRegularExpression("([3-9三四五六七八九]|[1-9][0-9]+)个?小时")))
+               QRegularExpression("([4-9四五六七八九]|[1-9][0-9]+)个?小时")))
     first = -1;
   auto minutes = QRegularExpression("(\\d+)分钟").match(q);
   if (minutes.hasMatch()) {
     int value = minutes.captured(1).toInt();
-    if (value < 30 || value > 120 || value % 30)
+    if (value < 30 || value > 180 || value % 30)
       first = -1;
     else
       count = value / 30;
   }
   if (t.hasMatch() &&
-      (q.contains("晚上") || q.contains("凌晨") || q.contains("夜里")))
+      (q.contains("凌晨") || q.contains("夜里")))
     first = -1;
-  if (t.hasMatch() && first + count > 20)
+  if (t.hasMatch() && first + count > daySlots)
     first = -1;
+  if(number.hasMatch()) q+=" "+number.captured();
   int preferred = 0;
-  for (int i = 1; i <= 3; ++i)
-    if (q.contains(cartName(i).left(2)))
+  for (int i : vehicleTypes)
+    if (q.contains(cartName(i)) || (i==14 && q.contains("面包")) || (i==10 && q.contains("三轮")) || (i<=3 && q.contains(cartName(i).left(2))))
       preferred = i;
-  return {{"date", day.toString(Qt::ISODate)},
+  int id=number.captured(1).toInt();
+  if(number.hasMatch() && (id<1 || id>40 || (preferred && cartType(id)!=preferred))) {
+    first=-1;
+    timeError="请核对车型和车号，当前车号为 1 至 40 号。";
+  }
+  return {{"date", day.toString(Qt::ISODate)},{"number",id},
           {"plan", plan(q)},
           {"exact", t.hasMatch()},
-          {"timeError", timeError},
+          {"timeError", timeError},{"requestedTime",requestedTime},{"bareDay",bareDay.hasMatch()},
           {"help", wantsHelp(q)},
           {"preferred", preferred},
           {"days", days},
@@ -177,7 +201,7 @@ inline QString exactAnswer(const O &q, const A &fleet, const A &jobs) {
   for (auto v : fleet) {
     auto c = v.toObject();
     int id = c["cartId"].toInt();
-    if ((!preferred || id == preferred) && freeFor(c, k, n))
+    if (matchesVehicle(q,c) && freeFor(c, k, n))
       cars << QString("%1 号%2").arg(id).arg(cartName(id));
   }
   O conflict;
@@ -197,18 +221,18 @@ inline QString exactAnswer(const O &q, const A &fleet, const A &jobs) {
   QString summary, details;
   if (own) {
     summary = "你已有重叠预约，请先核对时段";
-    details = QString("订单 #%1　%2–%3，%4")
+    details = QString("预约单 %1　%2–%3，%4")
                   .arg(conflict.value("id").toInt())
                   .arg(timeAt(conflict.value("slot").toInt()),
                        timeAt(endSlot(conflict)),
                        cartName(conflict.value("cart").toInt()));
   } else if (!conflict.isEmpty()) {
     summary = "你在这个时段已有安排，请先核对日程";
-    details = QString("订单 #%1 与本次用车时间冲突。")
+    details = QString("预约单 %1 与本次用车时间冲突。")
                   .arg(conflict.value("id").toInt());
   } else if (cars.isEmpty()) {
-    summary = preferred ? "所选车型暂无空车" : "这个时段暂无空车";
-    details = preferred ? "可切换到自动选车或更换时段。"
+    summary = q["number"].toInt() ? cartLabel(q["number"].toInt())+" 在该时段不可用" : preferred ? "所选车型暂无空车" : "这个时段暂无空车";
+    details = q["number"].toInt() ? "请更换车号或时段。" : preferred ? "可切换到自动选车或更换时段。"
                         : "可换个时间，或在满车时提交候补。";
   } else {
     summary = QString("有 %1 辆车可约").arg(cars.size());
@@ -226,13 +250,13 @@ inline QString exactAnswer(const O &q, const A &fleet, const A &jobs) {
   if (help)
     answer += "\n• 助搬　" + helpText(own ? conflict : O{});
   if (conflict.isEmpty() && !cars.isEmpty())
-    answer += "\n• 下一步　在「路线与预约」确认并提交，当前未锁车。";
+    answer += "\n• 下一步　尚未锁车，可回复「帮我预约」或进入「路线与预约」。";
   return answer;
 }
 // Each candidate must fit one cart and the user's entire contiguous interval.
 inline QString personalPlan(const O &query, const QMap<QString, A> &dates,
                             const A &jobs) {
-  int n = query["count"].toInt(), preferred = query["preferred"].toInt();
+  int n = query["count"].toInt();
   QStringList options;
   int skipped = 0;
   for (auto day = dates.cbegin(); day != dates.cend(); ++day) {
@@ -248,7 +272,7 @@ inline QString personalPlan(const O &query, const QMap<QString, A> &dates,
         busy.insert(k);
     }
     for (int k = query["begin"].toInt();
-         k < query["end"].toInt() && k + n <= 20 && options.size() < 3; ++k) {
+         k < query["end"].toInt() && k + n <= query["end"].toInt() && options.size() < 3; ++k) {
       if (QDateTime(QDate::fromString(day.key(), Qt::ISODate),
                     QTime(8, 0).addSecs(1800 * k)) <=
           QDateTime::currentDateTime())
@@ -263,9 +287,9 @@ inline QString personalPlan(const O &query, const QMap<QString, A> &dates,
       QStringList carts;
       for (auto v : day.value()) {
         auto c = v.toObject();
-        if ((!preferred || preferred == c["cartId"].toInt()) &&
+        if (matchesVehicle(query,c) &&
             freeFor(c, k, n))
-          carts << cartName(c["cartId"].toInt());
+          carts << cartLabel(c["cartId"].toInt());
       }
       if (!carts.isEmpty())
         options << day.key() + "  " + timeAt(k) + "–" + timeAt(k + n) + "  " +
@@ -288,13 +312,13 @@ inline QString typeAnswer(const O &query, const QMap<QString, A> &dates) {
   for (auto it = dates.cbegin(); it != dates.cend(); ++it) {
     const auto day = QDate::fromString(it.key(), Qt::ISODate);
     for (int k = query["begin"].toInt();
-         k < query["end"].toInt() && k + n <= 20; ++k) {
+         k < query["end"].toInt() && k + n <= query["end"].toInt(); ++k) {
       if (QDateTime(day, QTime(8, 0).addSecs(1800 * k)) <= now)
         continue;
       for (const auto &v : it.value()) {
         auto c = v.toObject();
         auto name = cartName(c["cartId"].toInt());
-        if ((query["preferred"].toInt() && query["preferred"] != c["cartId"]) ||
+        if (!matchesVehicle(query,c) ||
             seen.contains(name) || !freeFor(c, k, n))
           continue;
         seen.insert(name);
@@ -319,7 +343,7 @@ inline QString answer(O query, A fleet) {
   QString day = query["date"].toString();
   int n = query["count"].toInt();
   QStringList lines;
-  for (int k = query["begin"].toInt(); k < query["end"].toInt() && k + n <= 20;
+  for (int k = query["begin"].toInt(); k < query["end"].toInt() && k + n <= query["end"].toInt();
        k++) {
     if (QDateTime(QDate::fromString(day, Qt::ISODate),
                   QTime(8, 0).addSecs(1800 * k)) <=
@@ -328,7 +352,7 @@ inline QString answer(O query, A fleet) {
     QStringList cars;
     for (auto v : fleet) {
       auto c = v.toObject();
-      if ((!query["preferred"].toInt() || query["preferred"] == c["cartId"]) &&
+      if (matchesVehicle(query,c) &&
           freeFor(c, k, n))
         cars << QString::number(c["cartId"].toInt());
     }

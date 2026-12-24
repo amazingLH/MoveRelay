@@ -33,6 +33,23 @@ quint64 numeric(const QString &value, bool *ok = nullptr) {
     *ok = valid;
   return valid ? result : 0;
 }
+// Only fixed route families and UUIDs are allowed into diagnostics.
+void traceHttp(QTcpSocket *socket, int status, qint64 ms) {
+  const auto path = qEnvironmentVariable("MOVERELAY_HTTP_LOG");
+  if (path.isEmpty()) return;
+  QFile log(path);
+  if (log.size() >= 2 * 1024 * 1024) {
+    const auto previous = path + ".1";
+    if (QFile::exists(previous) && !QFile::remove(previous)) return;
+    if (!log.rename(previous)) return;
+    log.setFileName(path);
+  }
+  if (!log.open(QIODevice::WriteOnly | QIODevice::Append)) return;
+  log.write(json({{"utc", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
+                  {"requestId", socket->property("trace").toString()},
+                  {"route", socket->property("family").toString()},
+                  {"status", status}, {"elapsedMs", double(ms)}}) + '\n');
+}
 } // namespace
 
 HttpServer::HttpServer(application::BookingExecutorPool &executor)
@@ -52,6 +69,8 @@ bool HttpServer::start(quint16 port) {
       return;
     }
     buffers_[socket].clear();
+    socket->setProperty("trace", QUuid::createUuid().toString(QUuid::WithoutBraces));
+    socket->setProperty("family", "other");
     socket->setReadBufferSize(131072);
     connect(socket, &QTcpSocket::readyRead, this,
             [this, socket] { receive(socket); });
@@ -63,6 +82,7 @@ bool HttpServer::start(quint16 port) {
     QTimer::singleShot(10000, socket, [this, socket] {
       if (socket->state() == QAbstractSocket::ConnectedState) {
         ++timedOut_;
+        traceHttp(socket, 408, latency_.contains(socket) ? latency_[socket].elapsed() : 10000);
         socket->abort();
       }
     });
@@ -95,6 +115,10 @@ void HttpServer::receive(QTcpSocket *socket) {
   Request request;
   request.method = first[0];
   request.url = QUrl::fromEncoded(first[1].toLatin1());
+  static const QRegularExpression family(
+      "^/api/v1/(users|sessions|slots|orders|dashboard|notifications|events|tickets)(?:/|$)");
+  const auto match = family.match(request.url.path());
+  if (match.hasMatch()) socket->setProperty("family", match.captured(1));
   for (const auto &line : lines) {
     const auto colon = line.indexOf(':');
     if (colon <= 0)
@@ -126,6 +150,9 @@ void HttpServer::receive(QTcpSocket *socket) {
       return respondError(socket, 400, "请求体必须是 JSON 对象");
     request.body = document.object();
   }
+  const QUuid supplied(QString::fromLatin1(request.headers.value("x-request-id")));
+  if (!supplied.isNull())
+    socket->setProperty("trace", supplied.toString(QUuid::WithoutBraces));
   socket->setProperty("dispatched", true);
   route(socket, request);
 }
@@ -139,6 +166,7 @@ void HttpServer::respond(QTcpSocket *socket,
   if (latency_.contains(socket)) {
     auto ms = latency_.take(socket).elapsed();
     ++completed_;
+    traceHttp(socket, result.status, ms);
     if (ms >= 1000)
       ++slow_;
     if (result.status >= 500)
@@ -161,6 +189,7 @@ void HttpServer::respond(QTcpSocket *socket,
       reason(result.status) +
       "\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " +
       QByteArray::number(content.size()) +
+      "\r\nX-Request-Id: " + socket->property("trace").toByteArray() +
       "\r\nConnection: close\r\nCache-Control: no-store\r\n"
       "Access-Control-Allow-Headers: "
       "Authorization,Content-Type,Idempotency-Key,X-Request-Id\r\n"
@@ -221,6 +250,24 @@ void HttpServer::authorize(QTcpSocket *socket, const Request &request,
 
 void HttpServer::route(QTcpSocket *socket, const Request &request) {
   const auto path = request.url.path();
+  if (request.method == "GET" && path == "/metrics") {
+    QByteArray body;
+    auto metric = [&](QByteArray name, quint64 value, QByteArray type = "counter") {
+      name.prepend("moverelay_http_");
+      body += "# TYPE " + name + " " + type + "\n" + name + " " + QByteArray::number(value) + "\n";
+    };
+    metric("connections", buffers_.size(), "gauge");
+    metric("completed_total", completed_);
+    metric("server_errors_total", errors_);
+    metric("slow_total", slow_);
+    metric("rejected_total", rejected_);
+    metric("timeouts_total", timedOut_);
+    socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\n"
+                  "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) +
+                  "\r\n\r\n" + body);
+    socket->disconnectFromHost();
+    return;
+  }
   if (request.method == "GET" && path == "/health/live") {
     O metrics{{"live", true},
               {"connections", buffers_.size()},
@@ -263,7 +310,7 @@ void HttpServer::route(QTcpSocket *socket, const Request &request) {
     auth.loginName = login;
     auth.displayName = request.body["displayName"].toString();
     auth.password = request.body["password"].toString();
-    auth.role = request.body["role"].toString("student");
+    auth.role = request.body["role"].toString();
     if (!executor_.submitAuth(auth, this, authCallback))
       return respondError(socket, 503, "注册队列已满", requestId);
     return;
@@ -274,6 +321,7 @@ void HttpServer::route(QTcpSocket *socket, const Request &request) {
       return respondError(socket, 429, "登录尝试过于频繁");
     repository::AuthRequest auth;
     auth.operation = "login";
+    auth.role = request.body["role"].toString();
     auth.loginName = login;
     auth.password = request.body["password"].toString();
     if (!executor_.submitAuth(auth, this, authCallback))

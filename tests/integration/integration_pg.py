@@ -179,16 +179,16 @@ try:
         send(sock, op='reschedule', id=order_id, key=request_id, requestId=request_id,
              **{k: v for k, v in {**req, 'slot': 9, 'durationSlots': 2, 'need': True}.items() if k != 'op'})
         assert read(stream)['code'] == 409
-        send(sock, op='help', id=order_id, key=uid(), requestId=uid())
+        send(sock, op='help', phone='13800000001', id=order_id, key=uid(), requestId=uid())
         assert read(stream)['code'] == 403
     sock, stream, jobs = connect(tokens[1])
     with sock, stream:
         request_id = uid()
-        send(sock, op='help', id=order_id, key=request_id, requestId=request_id)
+        send(sock, op='help', phone='13800000001', id=order_id, key=request_id, requestId=request_id)
         assert wait_accepted(stream, request_id)['operation'] == 'help'
         jobs = wait_jobs(stream)
         assert jobs[-1]['helping'] and jobs[-1]['matched']
-        send(sock, op='help', id=order_id, key=uid(), requestId=uid())
+        send(sock, op='help', phone='13800000001', id=order_id, key=uid(), requestId=uid())
         assert read(stream)['code'] == 409
         request_id = uid()
         send(sock, op='leave', id=order_id, key=request_id, requestId=request_id)
@@ -227,10 +227,10 @@ try:
         send(sock, op='register', loginName='fixture-network-auth', displayName='Network Auth',
              password='fixture-secure-password', role='student', requestId=uid())
         assert read(stream)['code'] == 409
-        send(sock, op='login', loginName='fixture-network-auth', password='incorrect-password',
+        send(sock, op='login', role='student', loginName='fixture-network-auth', password='incorrect-password',
              requestId=uid())
         assert read(stream)['code'] == 401
-        send(sock, op='login', loginName='fixture-network-auth', password='fixture-secure-password',
+        send(sock, op='login', role='student', loginName='fixture-network-auth', password='fixture-secure-password',
              requestId=uid())
         login = read(stream)
         assert login['accepted'] and login['token']

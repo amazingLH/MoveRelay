@@ -10,6 +10,11 @@ int choose(const A &jobs, O req, int ignoreId,
   const auto carts =
       availableCarts.isEmpty() ? QVector<int>{1, 2, 3} : availableCarts;
   for (int cart : carts) {
+    const int required = req["requiredCart"].toInt(),
+              type = req["requiredType"].toInt();
+    if ((required && required != cart) || (type && type != cartType(cart)) ||
+        (!required && !type && cart >= 10))
+      continue;
     // Prefer a requested vehicle only when the entire interval is available.
     int points = cart == req["preferredCart"].toInt() ? jobs.size() + 1 : 0;
     bool free = true;
@@ -47,9 +52,9 @@ QString validateBooking(const O &req, const QDateTime &now) {
   int f = req["from"].toInt(-1), t = req["to"].toInt(-1),
       s = req["slot"].toInt(-1), duration = req["durationSlots"].toInt(1);
   auto date = QDate::fromString(req["date"].toString(), Qt::ISODate);
-  if (f < 0 || f >= 5 || t < 0 || t >= 5 || f == t || s < 0 || s >= 20 ||
-      duration < 1 || s + duration > 20 || !date.isValid() ||
-      date.toString(Qt::ISODate) != req["date"].toString() ||
+  if (f < 0 || f >= places().size() || t < 0 || t >= places().size() ||
+      f == t || s < 0 || s >= daySlots || duration < 1 || s + duration > daySlots ||
+      !date.isValid() || date.toString(Qt::ISODate) != req["date"].toString() ||
       date < now.date() || date > now.date().addDays(7) ||
       QDateTime(date, QTime(8, 0).addSecs(1800 * s), now.timeSpec()) <= now)
     return "路线、连续时长无效或预约时段已过";

@@ -14,6 +14,8 @@ struct Proposal {
   }
   bool expired() const { return age.isValid() && age.elapsed() > 300000; }
   static bool wantsBooking(const QString &q) {
+    if (q.contains(QRegularExpression("帮我租|给我租|我要租|帮我订一辆")) &&
+        !q.contains(QRegularExpression("不要|不想|不用|取消|怎么|如何|别帮"))) return true;
     return !q.contains(QRegularExpression(
                "不要|先别|不想|取消|撤销|怎么|如何|查询|查一下|能不能|可否|"
                "可以吗|能借到吗|能约吗|我的预约|确认补位|改期|已预约|[？?]")) &&
@@ -26,8 +28,9 @@ struct Proposal {
   QString update(const QString &q, bool book) {
     if (expired())
       clear();
+    ready = false;
     auto parsed = availability::parse(q, body.value("date").toString());
-    bool explicitDay = q.contains(QRegularExpression(
+    bool explicitDay = parsed["bareDay"].toBool() || q.contains(QRegularExpression(
         "今天|明天|后天|昨天|\\d+月|\\d+[-/]\\d+|星期|周[一二三四五六日天]"));
     if (explicitDay && !drafting && !book)
       clear();
@@ -35,17 +38,32 @@ struct Proposal {
       body["date"] = parsed["date"];
     if (parsed["exact"].toBool()) {
       body.remove("slot");
-      if (parsed["begin"].toInt() >= 0 && parsed["end"].toInt() <= 20)
+      if (parsed["begin"].toInt() >= 0 && parsed["end"].toInt() <= daySlots)
         body["slot"] = parsed["begin"];
     }
     if (q.contains("小时") || q.contains("分钟"))
       body["durationSlots"] = parsed["count"];
     if (parsed["preferred"].toInt() || q.contains("自动选车"))
       body["preferredCart"] = parsed["preferred"];
+    body["requiredType"] = body.value("preferredCart").toInt();
+    auto number = availability::vehicleNumber(q);
+    if (number.hasMatch()) {
+      int id = number.captured(1).toInt();
+      if (id < 1 || id > 40)
+        return "请核对车号，目前为 1 至 40 号。";
+      if (parsed["preferred"].toInt() &&
+          cartType(id) != parsed["preferred"].toInt())
+        return "车型与车号不一致，请在用车时刻表核对。";
+      body["requiredCart"] = id;
+      body["requiredType"] = cartType(id);
+      body["preferredCart"] = cartType(id);
+    } else if (parsed["preferred"].toInt() || q.contains("自动选车"))
+      body.remove("requiredCart");
     int from = -1, to = -1;
     auto stations = places();
     QVector<QPair<int, int>> points;
     for (int i = 0; i < stations.size(); ++i) {
+      if (i>0 && i<4) continue;
       int pos = q.indexOf(stations.at(i));
       if (pos >= 0)
         points.append(qMakePair(pos, i));
@@ -81,14 +99,13 @@ struct Proposal {
         body["helperLimit"] = n;
       }
     }
-    ready = false;
     drafting = book || drafting;
     age.start();
     if (!parsed["timeError"].toString().isEmpty())
       return parsed["timeError"].toString();
-    if (parsed["begin"].toInt() < 0 || parsed["end"].toInt() > 20) {
+    if (parsed["begin"].toInt() < 0 || parsed["end"].toInt() > daySlots) {
       body.remove("slot");
-      return "请选择 08:00–18:00 内的整点或半点，时长为 30、60、90 或 120 "
+      return "请选择 08:00–22:00 内的整点或半点，时长为 30 至 180 "
              "分钟。";
     }
     if (!drafting)
@@ -101,15 +118,15 @@ struct Proposal {
       return "请告诉我具体的开始时间，例如「上午十点半」。";
     int start = body.value("slot").toInt(),
         count = body.value("durationSlots").toInt(1);
-    if (start + count > 20 ||
+    if (start + count > daySlots ||
         QDateTime(date, QTime(8, 0).addSecs(start * 1800)) <=
             QDateTime::currentDateTime())
-      return "该时段已过或超过 18:00，请重新选择时间。";
+      return "该时段已过或超过 22:00，请重新选择时间。";
     if (!body.contains("from") || !body.contains("to") ||
         body.value("from") == body.value("to"))
-      return "还需确认起点和终点，请回复「南门到松园宿舍」这样的路线。\n• "
+      return "还需确认起点和终点，请回复「南门到图书馆」这样的路线。\n• "
              "站点　" +
-             stations.join("、");
+             (QStringList{"南门"} + stations.mid(4)).join("、");
     int helpers =
         body.value("need").toBool() ? body.value("helperLimit").toInt(1) : 0;
     if (body.value("need").toBool() && (helpers < 1 || helpers > 8))
@@ -124,13 +141,17 @@ struct Proposal {
     ready = true;
     return QString("请核对预约，回复「确认预约」提交，或回复「放弃」取消草稿。"
                    "\n• 时间　%1 %2–%3\n• 路线　%4 → %5\n• 需求　%6，%7\n• "
-                   "车辆可自动改派，满车会进入候补。")
+                   "%8")
         .arg(date.toString(Qt::ISODate), timeAt(start), timeAt(start + count),
              stations.at(body.value("from").toInt()),
              stations.at(body.value("to").toInt()),
-             cartName(body.value("preferredCart").toInt()),
+             body.value("requiredCart").toInt()
+                 ? cartLabel(body.value("requiredCart").toInt())
+                 : cartName(body.value("preferredCart").toInt()),
              helpers ? QString("需要 %1 人助搬").arg(helpers)
-                     : QString("自行搬运"));
+                     : QString("自行搬运"),
+             body.value("requiredCart").toInt() ? QString("仅提交所选车号，提交时再次核验库存。")
+                 : QString("按所选车型分配，满车时可能进入候补。"));
   }
 };
 } // namespace peach

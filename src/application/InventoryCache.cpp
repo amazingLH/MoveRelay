@@ -69,7 +69,9 @@ std::optional<O> InventoryCache::readCache(const QString &date, const QString &c
     return std::nullopt;
   }
   ++metrics_.hits;
-  return document.object();
+  auto cached=document.object();
+  cached["inventorySource"]="Redis";
+  return cached;
 }
 
 repository::BookingResult InventoryCache::fetch(const QString &date,

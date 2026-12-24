@@ -1,6 +1,8 @@
 INSERT INTO roles (code, name) VALUES
   ('student', '学生'),
   ('volunteer', '志愿者'),
+  ('teacher', '教师'),
+  ('staff', '校内其他人员'),
   ('admin', '管理员') ON CONFLICT DO NOTHING;
 
 INSERT INTO stations (id, campus, code, name, enabled) VALUES

@@ -4,6 +4,7 @@
 #include "infrastructure/PasswordHasher.h"
 #endif
 #include <utility>
+#include <QMessageAuthenticationCode>
 
 namespace repository {
 namespace {
@@ -37,7 +38,7 @@ PgResult loadJobs(infrastructure::PgConnection &connection, const QString &date,
       "SELECT "
       "id,cart_id,from_station_id,to_station_id,slot,duration_slots,state FROM "
       "orders WHERE service_day=? AND state IN "
-      "('booked','confirming','picked_up','completed') ORDER BY "
+      "('booked','confirming','picked_up' ) ORDER BY "
       "cart_id,slot,id FOR UPDATE",
       {date});
   if (!stored.ok)
@@ -210,23 +211,28 @@ QDateTime serverTime(const QVariant &value, bool *ok) {
 } // namespace
 
 O BookingRequest::json() const {
-  return {{"op", "book"},
-          {"date", date},
-          {"from", from},
-          {"to", to},
-          {"slot", slot},
-          {"durationSlots", durationSlots},
-          {"need", needHelper},
-          {"preferredCart", extras["preferredCart"].toInt()},
-          {"helperLimit", extras["helperLimit"].toInt(1)},
-          {"note", extras["note"].toString()},
-          {"confirm", extras["confirm"].toBool()},
-          {"alternatives", extras["alternatives"].toArray()}};
+  O obj{{"op", "book"},
+        {"date", date},
+        {"from", from},
+        {"to", to},
+        {"slot", slot},
+        {"durationSlots", durationSlots},
+        {"need", needHelper},
+        {"preferredCart", extras["preferredCart"].toInt()},
+        {"helperLimit", extras["helperLimit"].toInt(1)},
+        {"note", extras["note"].toString()},
+        {"confirm", extras["confirm"].toBool()},
+        {"alternatives", extras["alternatives"].toArray()}};
+  for (auto key : {"requiredCart", "requiredType"})
+    if (extras[key].toInt())
+      obj[key] = extras[key].toInt();
+  return obj;
 }
 
 O OrderMutation::json() const {
   return {{"op", operation},
           {"id", QString::number(orderId)},
+          {"phone", extras["phone"]},
           {"message", extras["message"]},
           {"stars", extras["stars"]},
           {"target", extras["target"]},
@@ -259,6 +265,7 @@ BookingResult PgBookingRepository::authenticate(const AuthRequest &request) {
   if (!connection_.isOpen() && !open())
     return failure(503, lastError());
   const auto login = request.loginName.trimmed();
+  const QStringList publicRoles{"student","volunteer","teacher","staff"};
   if (request.operation == "register") {
     const auto accountError = registration::accountError(login);
     if (!accountError.isEmpty())
@@ -266,8 +273,8 @@ BookingResult PgBookingRepository::authenticate(const AuthRequest &request) {
     const auto passwordError = registration::passwordError(request.password);
     if (!passwordError.isEmpty())
       return failure(400, passwordError);
-    if (request.role != "student" && request.role != "volunteer")
-      return failure(400, "注册身份仅支持学生或志愿者");
+    if (!publicRoles.contains(request.role))
+      return failure(400, "请选择学生、志愿者、教师或校内其他人员");
     auto display = request.displayName.trimmed();
     if (display.isEmpty())
       display = login;
@@ -322,7 +329,7 @@ BookingResult PgBookingRepository::authenticate(const AuthRequest &request) {
     if (login.isEmpty() || !PasswordHasher::acceptable(request.password))
       return failure(401, "账号或密码错误");
     const auto user = connection_.execute(
-        "SELECT id,display_name,password_hash FROM users WHERE "
+        "SELECT id,display_name,password_hash,login_name FROM users WHERE "
         "lower(login_name)=lower(?) AND status='active'",
         {login});
     if (!user.ok)
@@ -339,13 +346,6 @@ BookingResult PgBookingRepository::authenticate(const AuthRequest &request) {
     PgTransaction transaction(connection_);
     if (!transaction.begin())
       return failure(503, transaction.lastError());
-    const auto sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    const auto session = connection_.execute(
-        "INSERT INTO sessions(id,user_id,token_hash,expires_at) "
-        "VALUES(?,?,?,LOCALTIMESTAMP + INTERVAL '12 hours')",
-        {sessionId, QVariant(userId), QString::fromLatin1(tokenHash)});
-    if (!session.ok)
-      return databaseFailure(session);
     const auto rolesResult = connection_.execute(
         "SELECT role_code FROM user_roles WHERE user_id=? ORDER BY role_code",
         {QVariant(userId)});
@@ -354,6 +354,15 @@ BookingResult PgBookingRepository::authenticate(const AuthRequest &request) {
     A roles;
     for (const auto &row : rolesResult.rows)
       roles.append(row[0].toString());
+    if (!publicRoles.contains(request.role) || !roles.contains(request.role))
+      return failure(403, "登录身份与注册身份不一致，请选择注册时的身份");
+    const auto sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const auto session = connection_.execute(
+        "INSERT INTO sessions(id,user_id,token_hash,expires_at) "
+        "VALUES(?,?,?,LOCALTIMESTAMP + INTERVAL '12 hours')",
+        {sessionId, QVariant(userId), QString::fromLatin1(tokenHash)});
+    if (!session.ok)
+      return databaseFailure(session);
     const auto audit = connection_.execute(
         "INSERT INTO "
         "audit_log(actor_user_id,action,resource_type,resource_id,request_id) "
@@ -372,7 +381,7 @@ BookingResult PgBookingRepository::authenticate(const AuthRequest &request) {
             {},
             {{"token", token},
              {"userId", QString::number(userId)},
-             {"displayName", user.rows.first()[1].toString()},
+             {"loginName",user.rows.first()[3].toString()},{"displayName", user.rows.first()[1].toString()},
              {"roles", roles},
              {"expiresAt", expiry.rows.first().first().toString()}}};
   }
@@ -492,6 +501,9 @@ BookingResult PgBookingRepository::book(const BookingRequest &request) {
   if (!stored.ok)
     return databaseFailure(stored);
   const int cart = choose(jobs, payload, -1, availableCarts);
+  if (cart <= 0 && (request.extras["requiredCart"].toInt() ||
+                    request.extras["requiredType"].toInt()))
+    return failure(409, "所选车辆或车型在该时段已不可用，请更换车号或时间");
   const bool booked = cart > 0;
   const QString state = booked ? "booked" : "waitlisted";
   const auto inserted = connection_.execute(
@@ -554,7 +566,7 @@ BookingResult PgBookingRepository::book(const BookingRequest &request) {
   if (!booked) {
     A slotsList = request.extras["alternatives"].toArray();
     for (auto n : slotsList)
-      if (n.toInt(-1) <= request.slot || n.toInt() + request.durationSlots > 20)
+      if (n.toInt(-1) <= request.slot || n.toInt() + request.durationSlots > daySlots)
         return failure(400, "替代时段须在原时段之后且不跨日");
     auto saved = connection_.execute(
         "UPDATE waitlist SET alternative_slots=? WHERE order_id=?",
@@ -704,6 +716,9 @@ BookingResult PgBookingRepository::reschedule(quint64 orderId,
   if (!stored.ok)
     return databaseFailure(stored);
   const int cart = choose(jobs, request.json(), int(orderId), availableCarts);
+  if (cart <= 0 && (request.extras["requiredCart"].toInt() ||
+                    request.extras["requiredType"].toInt()))
+    return failure(409, "所选车辆或车型在该时段已不可用，请更换车号或时间");
   const bool booked = cart > 0;
   const QString newState = booked ? "booked" : "waitlisted";
   if (!booked && oldState == "booked")
@@ -711,6 +726,18 @@ BookingResult PgBookingRepository::reschedule(quint64 orderId,
   const int oldRevision = original[9].toInt();
   if (request.extras["revision"].toInt(oldRevision) != oldRevision)
     return failure(409, "请刷新订单");
+  if(request.extras.contains("helperLimit")) {
+    int limit=request.extras["helperLimit"].toInt();
+    auto note=request.extras["note"].toString();
+    if(limit<1 || limit>8 || note.size()>160) return failure(400,"请核对助搬人数和备注长度");
+    if(helpers.rows.size()>(request.needHelper?limit:0))
+      return failure(409,"已有成员加入，请先协调退出再减少人数。原预约已保留");
+    auto options=connection_.execute("UPDATE orders SET need_helper=?,helper_limit=?,meeting_note=?,confirm_required=? WHERE id=?",
+        {int(request.needHelper),limit,note,int(request.extras["confirm"].toBool()),orderId});
+    if(!options.ok) return databaseFailure(options);
+  }
+  auto revoked=connection_.execute("DELETE FROM passes WHERE order_id=?",{orderId});
+  if(!revoked.ok) return databaseFailure(revoked);
   auto refreshDeadline =
       connection_.execute("UPDATE orders SET pickup_deadline=?::date + "
                           "(?::int*30+15)*interval '1 minute' WHERE id=?",
@@ -720,7 +747,7 @@ BookingResult PgBookingRepository::reschedule(quint64 orderId,
   if (oldState == "waitlisted") {
     A alt = request.extras["alternatives"].toArray();
     for (auto x : alt)
-      if (x.toInt(-1) <= request.slot || x.toInt() + request.durationSlots > 20)
+      if (x.toInt(-1) <= request.slot || x.toInt() + request.durationSlots > daySlots)
         return failure(400, "备选时段无效");
     auto saved = connection_.execute(
         "UPDATE waitlist SET alternative_slots=? WHERE order_id=?",
@@ -958,7 +985,7 @@ BookingResult PgBookingRepository::cancel(const OrderMutation &request) {
   if (updated.affectedRows != 1)
     return failure(409, "订单已被其他请求修改");
   const auto helpers = connection_.execute(
-      "UPDATE helpers SET state='left',left_at=LOCALTIMESTAMP WHERE order_id=? "
+      "UPDATE helpers SET state='left',phone=NULL,left_at=LOCALTIMESTAMP WHERE order_id=? "
       "AND state='joined'",
       {QVariant(request.orderId)});
   if (!helpers.ok)
@@ -995,6 +1022,7 @@ BookingResult PgBookingRepository::cancel(const OrderMutation &request) {
   O response{{"orderId", QString::number(request.orderId)},
              {"state", request.expiry ? "expired" : "cancelled"},
              {"date", order[3].toString()},
+             {"releasedCart",order[2].toInt()},
              {"revision", oldRevision + 1},
              {"promoted", promoted}};
   const auto event = writeEvent(
@@ -1112,11 +1140,15 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
           op == "appeal"
               ? connection_.execute(
                     "SELECT id FROM credit_ledger WHERE user_id=? AND "
-                    "order_id=? AND biz_type='miss'",
-                    {request.userId, id})
+                    "order_id=? AND biz_type='miss' AND NOT EXISTS (SELECT 1 "
+                    "FROM tickets WHERE actor=? AND ref_id=? AND kind='appeal' "
+                    "AND status IN ('open','accepted'))",
+                    {request.userId, id, request.userId, id})
               : connection_.execute("SELECT id FROM carts WHERE id=?", {id});
       if (!permitted.ok || permitted.rows.empty())
-        return failure(404, "没有对应记录");
+        return failure(404, op == "appeal"
+                                ? "该预约没有可申诉的逾期扣分，或已有申诉"
+                                : "找不到该车辆");
       auto z = connection_.execute(
           "INSERT INTO tickets(actor,kind,ref_id,description) VALUES(?,?,?,?) "
           "RETURNING id",
@@ -1145,10 +1177,11 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
   }
   if (request.operation == "device" || request.operation == "read") {
     if (request.operation == "read") {
-      auto mark =
-          connection_.execute("UPDATE notifications SET read_at=LOCALTIMESTAMP "
-                              "WHERE user_id=? AND id<=?",
-                              {request.userId, request.orderId});
+      auto mark = connection_.execute(
+          "UPDATE notifications SET read_at=LOCALTIMESTAMP "
+          "WHERE user_id=? AND (id=? OR (?::boolean AND id<?))",
+          {request.userId, request.orderId, !request.extras["single"].toBool(),
+           request.orderId});
       if (!mark.ok)
         return databaseFailure(mark);
     } else {
@@ -1229,16 +1262,40 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
     if (owner != request.userId ||
         (oldState != "booked" && oldState != "picked_up"))
       return failure(403, "请检查订单状态与归属");
-    QString code = QUuid::createUuid().toString(QUuid::Id128).left(12);
-    auto pass = connection_.execute(
-        "INSERT INTO passes(order_id,op,code_hash,expires) "
-        "VALUES(?,?,encode(sha256(convert_to(?,'UTF8')),'hex'),LOCALTIMESTAMP+"
-        "interval '2 minutes') ON CONFLICT(order_id) DO UPDATE SET "
-        "op=excluded.op,code_hash=excluded.code_hash,expires=excluded.expires",
-        {request.orderId, oldState == "booked" ? "pickup" : "return", code});
-    if (!pass.ok || !transaction.commit())
-      return failure(503, "生成失败");
-    return {true, 200, {}, {{"code", code}}};
+    // The order row is locked. Recreate the active code without storing plaintext.
+    static const QByteArray key = [] {
+      auto k=qgetenv("MOVERELAY_PASS_KEY");
+      return k.isEmpty()?QUuid::createUuid().toRfc4122()+QUuid::createUuid().toRfc4122():k;
+    }();
+    QString op=oldState=="booked"?"pickup":"return";
+    auto times=connection_.execute(
+        "SELECT to_char(expires,'YYYY-MM-DD HH24:MI:SS.US'),code_hash,"
+        "ceil(extract(epoch from expires-LOCALTIMESTAMP))::int "
+        "FROM passes WHERE order_id=? AND op=? AND expires>LOCALTIMESTAMP",
+        {request.orderId,op});
+    if(!times.ok) return databaseFailure(times);
+    auto issue=[&](QString expires) {
+      auto input=QString("MoveRelay/pass/%1/%2/%3/%4").arg(owner).arg(request.orderId).arg(op,expires);
+      return QString::fromLatin1(QMessageAuthenticationCode::hash(input.toUtf8(),key,QCryptographicHash::Sha256).toHex().left(12));
+    };
+    if(!times.rows.isEmpty()) {
+      auto row=times.rows.first();
+      auto code=issue(row[0].toString());
+      if(QCryptographicHash::hash(code.toUtf8(),QCryptographicHash::Sha256).toHex()==row[1].toByteArray()) {
+        if(!transaction.commit()) return failure(503,"读取取还码失败");
+        return {true,200,{},{{"code",code},{"remaining",row[2].toInt()},{"op",op}}};
+      }
+    }
+    auto next=connection_.execute("SELECT to_char(LOCALTIMESTAMP+interval '2 minutes','YYYY-MM-DD HH24:MI:SS.US')");
+    if(!next.ok || next.rows.isEmpty()) return failure(503,"读取时间失败");
+    auto expires=next.rows.first()[0].toString();
+    auto code=issue(expires);
+    auto pass=connection_.execute(
+        "INSERT INTO passes(order_id,op,code_hash,expires) VALUES(?,?,encode(sha256(convert_to(?,'UTF8')),'hex'),?::timestamp) "
+        "ON CONFLICT(order_id) DO UPDATE SET op=excluded.op,code_hash=excluded.code_hash,expires=excluded.expires",
+        {request.orderId,op,code,expires});
+    if(!pass.ok || !transaction.commit()) return failure(503,"生成失败");
+    return {true,200,{},{{"code",code},{"remaining",120},{"op",op}}};
   }
   if (request.operation == "confirm") {
     if (owner != request.userId || oldState != "confirming" ||
@@ -1349,26 +1406,9 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
       if (!active.ok)
         return databaseFailure(active);
       if (!active.rows.isEmpty()) {
-        auto spare = connection_.execute(
-            "SELECT id FROM carts c WHERE c.status='available' AND NOT "
-            "EXISTS(SELECT 1 FROM orders x WHERE x.cart_id=c.id AND "
-            "x.state='picked_up') AND NOT EXISTS(SELECT 1 FROM cart_slots cs "
-            "WHERE cs.cart_id=c.id AND cs.service_day=? AND cs.slot>=? AND "
-            "cs.slot<?) ORDER BY id LIMIT 1 FOR UPDATE",
-            {order[3].toString(), order[4].toInt(),
-             order[4].toInt() + order[5].toInt()});
-        if (!spare.ok || spare.rows.empty())
-          return failure(409, "上单延误，无可替代车辆，原单已保留");
-        int id = spare.rows.first()[0].toInt();
-        auto sw = connection_.execute(
-            "UPDATE cart_slots SET cart_id=? WHERE order_id=?",
-            {id, request.orderId});
-        if (!sw.ok)
-          return databaseFailure(sw);
-        sw = connection_.execute("UPDATE orders SET cart_id=? WHERE id=?",
-                                 {id, request.orderId});
-        if (!sw.ok)
-          return databaseFailure(sw);
+        // Never silently switch a pickup to another vehicle.
+        return failure(
+            409, "上一位用户尚未还车，已保留原预约。请稍后再试或联系管理员。");
       }
       newState = "picked_up";
     } else {
@@ -1383,7 +1423,7 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
       return failure(409, "该订单当前不需要助搬");
     const auto allowed =
         connection_.execute("SELECT role_code FROM user_roles WHERE user_id=? "
-                            "AND role_code IN ('student','volunteer') LIMIT 1",
+                            "AND role_code IN ('student','volunteer','teacher','staff') LIMIT 1",
                             {request.userId});
     if (!allowed.ok)
       return databaseFailure(allowed);
@@ -1409,11 +1449,13 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
       return databaseFailure(conflict);
     if (!conflict.rows.isEmpty())
       return failure(409, "你在该订单时段已有安排");
+    const auto phone = request.extras["phone"].toString();
+    if (!validMobile(phone)) return failure(400,"手机号格式不正确，请填写 11 位中国大陆手机号");
     const auto joined = connection_.execute(
-        "INSERT INTO helpers(order_id,user_id,state) VALUES(?,?,'joined') ON "
+        "INSERT INTO helpers(order_id,user_id,state,phone) VALUES(?,?,'joined',?) ON "
         "CONFLICT(order_id,user_id) DO UPDATE SET "
-        "state='joined',left_at=NULL,joined_at=LOCALTIMESTAMP",
-        {QVariant(request.orderId), request.userId});
+        "state='joined',phone=EXCLUDED.phone,left_at=NULL,joined_at=LOCALTIMESTAMP",
+        {QVariant(request.orderId), request.userId,phone});
     if (!joined.ok)
       return joined.errorCode == 23505 ? failure(409, "不能重复加入助搬")
                                        : databaseFailure(joined);
@@ -1441,7 +1483,7 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
     if (helper.rows.isEmpty())
       return failure(409, "你尚未加入该订单的助搬");
     const auto left = connection_.execute(
-        "UPDATE helpers SET state='left',left_at=LOCALTIMESTAMP WHERE "
+        "UPDATE helpers SET state='left',phone=NULL,left_at=LOCALTIMESTAMP WHERE "
         "order_id=? AND user_id=? AND state='joined'",
         {QVariant(request.orderId), request.userId});
     if (!left.ok)
@@ -1470,6 +1512,20 @@ BookingResult PgBookingRepository::mutate(const OrderMutation &request) {
   if (request.operation == "help" || request.operation == "leave")
     response["helperId"] = QString::number(request.userId);
   if (request.operation == "return") {
+    auto freed = connection_.execute(
+        "DELETE FROM cart_slots WHERE order_id=? AND (service_day+time "
+        "'08:00'+slot*interval '30 minutes') > (CURRENT_TIMESTAMP AT TIME ZONE "
+        "'Asia/Shanghai')",
+        {request.orderId});
+    if (!freed.ok)
+      return databaseFailure(freed);
+    auto released = connection_.execute(
+        "DELETE FROM user_slots WHERE order_id=? AND (service_day+time "
+        "'08:00'+slot*interval '30 minutes') > (CURRENT_TIMESTAMP AT TIME ZONE "
+        "'Asia/Shanghai')",
+        {request.orderId});
+    if (!released.ok)
+      return databaseFailure(released);
     auto moved =
         connection_.execute("UPDATE carts c SET station_id=o.to_station_id "
                             "FROM orders o WHERE c.id=o.cart_id AND o.id=?",
@@ -1576,6 +1632,7 @@ BookingResult PgBookingRepository::inventory(const QString &date) {
   O response{{"campus", "main"},
              {"date", date},
              {"revision", revision.rows.first().first().toString()},
+             {"inventorySource","PostgreSQL"},
              {"carts", carts},
              {"waitlist", waitlist}};
   return {true, 200, {}, response};
@@ -1622,7 +1679,7 @@ BookingResult PgBookingRepository::order(quint64 userId, quint64 orderId) {
       "o.meeting_note,o.helper_limit,o.pickup_deadline,w.sequence,w.confirm_"
       "deadline,w.skip_reason,w.alternative_slots,(SELECT COUNT(*) FROM "
       "waitlist p WHERE p.service_day=w.service_day AND p.slot=w.slot AND "
-      "p.status='waiting' AND p.sequence<=w.sequence) FROM orders o LEFT JOIN "
+      "p.status='waiting' AND p.sequence<=w.sequence),o.confirm_required FROM orders o LEFT JOIN "
       "waitlist w ON w.order_id=o.id WHERE o.id=?",
       {orderId});
   if (!info.ok)
@@ -1631,6 +1688,7 @@ BookingResult PgBookingRepository::order(quint64 userId, quint64 orderId) {
   order["note"] = data[0].toString();
   order["helperLimit"] = data[1].toInt();
   order["pickupUTC"] = data[2].toString();
+  order["confirm"] = data[8].toInt()!=0;
   order["sequence"] = data[3].toString();
   order["confirmUTC"] = data[4].toString();
   order["skipReason"] = data[5].toString();
@@ -1638,12 +1696,23 @@ BookingResult PgBookingRepository::order(quint64 userId, quint64 orderId) {
       QJsonDocument::fromJson(data[6].toByteArray()).array();
   order["position"] = row[8].toString() == "waitlisted" ? data[7].toInt() : 0;
   auto people = connection_.execute(
-      "SELECT user_id FROM helpers WHERE order_id=? AND state='joined'",
-      {orderId});
-  A ids{row[1].toString()};
-  for (auto r : people.rows)
-    ids.append(r.first().toString());
+      "SELECT u.id,u.login_name,h.phone,(SELECT string_agg(r.name,'、' ORDER BY r.code) FROM roles r JOIN user_roles ur ON ur.role_code=r.code WHERE ur.user_id=u.id AND r.code<>'admin') FROM users u LEFT JOIN helpers h ON h.user_id=u.id "
+      "AND h.order_id=? AND h.state='joined' WHERE u.id=? OR h.id IS NOT NULL ORDER BY h.id NULLS FIRST",
+      {orderId,row[1]});
+  if (!people.ok) return databaseFailure(people);
+  A ids, names, contacts, identities;
+  for (auto r : people.rows) {
+    ids.append(r[0].toString());
+    names.append(r[1].toString());
+    identities.append(r[3].toString());
+    if (!r[2].toString().isEmpty() && (row[1].toULongLong()==userId || r[0].toULongLong()==userId)
+        && (order["state"]=="booked" || order["state"]=="picked_up"))
+      contacts.append(r[1].toString()+" · "+r[2].toString());
+  }
   order["members"] = ids;
+  order["memberNames"] = names;
+  order["memberRoles"]=identities;
+  order["contacts"] = contacts;
   auto history = connection_.execute(
       "SELECT action,created_at FROM audit_log WHERE resource_type='order' AND "
       "resource_id=? ORDER BY id DESC LIMIT 60",
@@ -1654,9 +1723,15 @@ BookingResult PgBookingRepository::order(quint64 userId, quint64 orderId) {
   order["timeline"] = lines;
   if (ids.contains(QString::number(userId))) {
     auto chat =
-        connection_.execute("SELECT sequence,sender_user_id,body FROM messages "
+        connection_.execute("SELECT sequence,(SELECT login_name FROM users WHERE id=sender_user_id),body,sender_user_id,created_at,(SELECT string_agg(r.name,'、' ORDER BY r.code) FROM roles r JOIN user_roles ur ON ur.role_code=r.code WHERE ur.user_id=messages.sender_user_id AND r.code<>'admin') FROM messages "
                             "WHERE order_id=? ORDER BY sequence DESC LIMIT 100",
                             {orderId});
+    if(!chat.ok) return databaseFailure(chat);
+    A conversation;
+    for(auto r:chat.rows)
+      conversation.prepend(O{{"name",r[1].toString()},{"role",r[5].toString()},{"body",r[2].toString()},
+                             {"mine",r[3].toULongLong()==userId},{"time",r[4].toString()}});
+    order["conversation"]=conversation;
     A msgs;
     for (auto r : chat.rows)
       msgs.prepend(r[0].toString() + " · " + r[1].toString() + "  " +
@@ -1734,9 +1809,16 @@ BookingResult PgBookingRepository::notifications(quint64 userId,
     return failure(400, "用户或通知分页参数无效");
   const auto result = connection_.execute(
       "SELECT "
-      "id,event_type,COALESCE(order_id,0),payload,COALESCE(read_at::text,''),"
-      "created_at FROM notifications WHERE user_id=? AND (?::bigint=0 OR id<?) "
-      "ORDER BY id DESC LIMIT ?",
+      "n.id,n.event_type,COALESCE(n.order_id,0),n.payload,COALESCE(n.read_at::text,''),"
+      "n.created_at,u.login_name,o.service_day,o.slot,o.duration_slots,"
+      "COALESCE(o.cart_id,(SELECT (a.detail->>'cartId')::int FROM audit_log a "
+      "WHERE a.resource_type='order' AND a.resource_id=o.id::text AND a.detail->>'date'=o.service_day::text "
+      "AND a.action IN ('order.create','order.reschedule') ORDER BY a.id DESC LIMIT 1)),"
+      "(SELECT string_agg(r.name,'、' ORDER BY r.code) FROM roles r JOIN user_roles ur ON ur.role_code=r.code WHERE ur.user_id=u.id AND r.code<>'admin'),"
+      "(SELECT count(*) FROM notifications WHERE user_id=n.user_id AND read_at IS NULL) "
+      "FROM notifications n LEFT JOIN orders o ON o.id=n.order_id "
+      "JOIN users u ON u.id=COALESCE(o.user_id,n.user_id) WHERE n.user_id=? AND (?::bigint=0 OR n.id<?) "
+      "ORDER BY n.id DESC LIMIT ?",
       {userId, beforeId, beforeId, limit});
   if (!result.ok)
     return databaseFailure(result);
@@ -1751,12 +1833,14 @@ BookingResult PgBookingRepository::notifications(quint64 userId,
           {"payload",
            QJsonDocument::fromJson(row[3].toString().toUtf8()).object()},
           {"read", !row[4].toString().isEmpty()},
-          {"createdAt", row[5].toString()}});
+          {"date",row[7].toString()},{"slot",row[8].toInt()},{"durationSlots",row[9].toInt()},
+          {"cart",row[10].toInt()},{"role",row[11].toString()},
+          {"ownerName",row[6].toString()}, {"createdAt", row[5].toString()}});
   }
   return {true,
           200,
           {},
-          {{"notifications", items}, {"nextBeforeId", QString::number(next)}}};
+          {{"unread",result.rows.isEmpty()?0:result.rows.first()[12].toInt()},{"notifications", items}, {"nextBeforeId", QString::number(next)}}};
 }
 
 BookingResult
@@ -1803,7 +1887,8 @@ PgBookingRepository::sessionSnapshot(const QString &sessionToken) {
              {"eventId", status.rows.first()[1].toString()},
              {"serverTime", status.rows.first()[0].toString()}};
   auto tickets = connection_.execute(
-      "SELECT id,kind,ref_id,description,status FROM tickets WHERE actor=? OR "
+      "SELECT id,kind,ref_id,description,status,(SELECT login_name FROM users WHERE id=actor),created_at,"
+      "(SELECT r.name FROM user_roles ur JOIN roles r ON ur.role_code=r.code WHERE ur.user_id=tickets.actor AND r.code<>'admin' ORDER BY r.code LIMIT 1) FROM tickets WHERE actor=? OR "
       "EXISTS(SELECT 1 FROM user_roles WHERE user_id=? AND role_code='admin') "
       "ORDER BY id DESC LIMIT 80",
       {userId, userId});
@@ -1813,6 +1898,25 @@ PgBookingRepository::sessionSnapshot(const QString &sessionToken) {
                     .arg(t[0].toString(), t[1].toString(), t[2].toString(),
                          t[3].toString(), t[4].toString()));
   response["tickets"] = work;
+  A records, appeals;
+  for (auto t : tickets.rows)
+    records.append(O{{"id", t[0].toString()},
+                     {"author",t[5].toString()},{"role",t[7].toString()},{"createdAt",t[6].toString()},{"kind", t[1].toString()},
+                     {"ref", t[2].toInt()},
+                     {"text", t[3].toString()},
+                     {"state", t[4].toString()}});
+  response["ticketRows"] = records;
+  auto eligible = connection_.execute(
+      "SELECT order_id FROM credit_ledger l WHERE user_id=? AND "
+      "biz_type='miss' AND NOT EXISTS(SELECT 1 FROM tickets WHERE "
+      "actor=l.user_id AND kind='appeal' AND ref_id=l.order_id AND status IN "
+      "('open','accepted')) ORDER BY order_id DESC",
+      {userId});
+  if (!eligible.ok)
+    return databaseFailure(eligible);
+  for (auto row : eligible.rows)
+    appeals.append(row[0].toString());
+  response["appealable"] = appeals;
   auto ledger =
       connection_.execute("SELECT order_id,delta,reason FROM credit_ledger "
                           "WHERE user_id=? ORDER BY id DESC LIMIT 20",
@@ -1832,6 +1936,9 @@ PgBookingRepository::sessionSnapshot(const QString &sessionToken) {
   A fleet;
   for (auto r : cars.rows)
     fleet.append(A{r[0].toInt(), r[1].toString(), r[2].toInt()});
+  const auto unread=connection_.execute("SELECT count(*) FROM notifications WHERE user_id=? AND read_at IS NULL",{userId});
+  if (!unread.ok) return databaseFailure(unread);
+  response["unread"]=unread.rows.first()[0].toInt();
   response["fleet"] = fleet;
   return {true, 200, {}, response};
 }
@@ -1845,9 +1952,12 @@ A PgBookingRepository::snapshot(quint64 userId) {
   const auto result = connection_.execute(
       "SELECT "
       "id,user_id,COALESCE(cart_id,0),from_station_id,to_station_id,service_"
-      "day,slot,duration_slots,state,need_helper,revision,helper_limit FROM "
-      "orders WHERE service_day>=CURRENT_DATE - 7 OR state='picked_up' ORDER "
-      "BY id DESC LIMIT 1500");
+      "day,slot,duration_slots,state,need_helper,revision,helper_limit,CASE WHEN need_helper=1 AND state='booked' THEN (SELECT login_name FROM users WHERE id=orders.user_id) END,"
+      "CASE WHEN need_helper=1 AND state='booked' THEN (SELECT r.name FROM user_roles ur JOIN roles r ON ur.role_code=r.code "
+      "WHERE ur.user_id=orders.user_id AND r.code<>'admin' ORDER BY r.code LIMIT 1) END FROM "
+      "orders WHERE service_day>=CURRENT_DATE - 7 OR state='picked_up' OR user_id=? "
+      "OR EXISTS(SELECT 1 FROM helpers h WHERE h.order_id=orders.id AND h.user_id=? AND h.state='joined') "
+      "ORDER BY id DESC", {userId,userId});
   if (!result.ok) {
     error_ = result.error;
     return {};
@@ -1865,13 +1975,15 @@ A PgBookingRepository::snapshot(quint64 userId) {
                   {"from", row[3].toInt() - 1},
                   {"to", row[4].toInt() - 1},
                   {"owner", row[1].toString()},
-                  {"limit", row[11].toInt()},
+                  {"ownerName",row[12].toString()},{"ownerRole",row[13].toString()},{"limit", row[11].toInt()},
                   {"need", row[9].toInt() != 0},
                   {"state", stateName(row[8].toString())},
                   {"revision", row[10].toInt()}});
   }
   const auto helpers = connection_.execute(
-      "SELECT order_id,user_id FROM helpers WHERE state='joined'");
+      "SELECT h.order_id,h.user_id,CASE WHEN h.user_id=? THEN u.login_name END "
+      "FROM helpers h JOIN orders o ON o.id=h.order_id JOIN users u ON u.id=o.user_id "
+      "WHERE h.state='joined'", {userId});
   if (!helpers.ok) {
     error_ = helpers.error;
     return {};
@@ -1880,8 +1992,11 @@ A PgBookingRepository::snapshot(quint64 userId) {
     if (indexes.contains(row[0].toInt())) {
       auto job = jobs[indexes[row[0].toInt()]].toObject();
       job["count"] = job["count"].toInt() + 1;
-      if (row[1].toULongLong() == userId)
+      if (row[1].toULongLong() == userId) {
         job["helper"] = row[1].toString();
+        // Keep the owner's name available to joined helpers after pickup.
+        job["ownerName"] = row[2].toString();
+      }
       jobs[indexes[row[0].toInt()]] = job;
     }
   A sorted;

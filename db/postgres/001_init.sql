@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS orders (
   CONSTRAINT fk_orders_from_station FOREIGN KEY (from_station_id) REFERENCES stations(id),
   CONSTRAINT fk_orders_to_station FOREIGN KEY (to_station_id) REFERENCES stations(id),
   CONSTRAINT chk_orders_route CHECK (from_station_id <> to_station_id),
-  CONSTRAINT chk_orders_slots CHECK (slot >= 0 AND slot < 20 AND duration_slots > 0 AND slot + duration_slots <= 20),
+  CONSTRAINT chk_orders_slots CHECK (slot >= 0 AND slot < 28 AND duration_slots > 0 AND slot + duration_slots <= 28),
   CONSTRAINT chk_orders_state CHECK (state IN ('booked', 'waitlisted', 'confirming', 'picked_up', 'completed', 'cancelled', 'expired')),
   CONSTRAINT chk_orders_need_helper CHECK (need_helper IN (0, 1))
 );
@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS cart_slots (
   PRIMARY KEY (cart_id, service_day, slot),
   CONSTRAINT fk_cart_slots_cart FOREIGN KEY (cart_id) REFERENCES carts(id),
   CONSTRAINT fk_cart_slots_order FOREIGN KEY (order_id) REFERENCES orders(id),
-  CONSTRAINT chk_cart_slots_slot CHECK (slot >= 0 AND slot < 20)
+  CONSTRAINT chk_cart_slots_slot CHECK (slot >= 0 AND slot < 28)
 );
 
 CREATE TABLE IF NOT EXISTS user_slots (
@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS user_slots (
   PRIMARY KEY (user_id, service_day, slot),
   CONSTRAINT fk_user_slots_user FOREIGN KEY (user_id) REFERENCES users(id),
   CONSTRAINT fk_user_slots_order FOREIGN KEY (order_id) REFERENCES orders(id),
-  CONSTRAINT chk_user_slots_slot CHECK (slot >= 0 AND slot < 20),
+  CONSTRAINT chk_user_slots_slot CHECK (slot >= 0 AND slot < 28),
   CONSTRAINT chk_user_slots_participation CHECK (participation IN ('owner', 'helper'))
 );
 
@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS waitlist (
   CONSTRAINT fk_waitlist_order FOREIGN KEY (order_id) REFERENCES orders(id),
   CONSTRAINT fk_waitlist_user FOREIGN KEY (user_id) REFERENCES users(id),
   CONSTRAINT chk_waitlist_status CHECK (status IN ('waiting', 'confirming', 'promoted', 'cancelled', 'expired')),
-  CONSTRAINT chk_waitlist_slots CHECK (slot >= 0 AND slot < 20 AND duration_slots > 0 AND slot + duration_slots <= 20)
+  CONSTRAINT chk_waitlist_slots CHECK (slot >= 0 AND slot < 28 AND duration_slots > 0 AND slot + duration_slots <= 28)
 );
 
 CREATE TABLE IF NOT EXISTS helpers (
@@ -263,14 +263,28 @@ CREATE OR REPLACE TRIGGER touch_carts BEFORE UPDATE ON carts FOR EACH ROW EXECUT
 CREATE OR REPLACE TRIGGER touch_users BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION mr_touch();
 
 CREATE OR REPLACE FUNCTION mr_order_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  op text;
+  helper_name text;
+  trip jsonb;
 BEGIN
   IF NEW.aggregate_type='order' THEN
+    op := CASE WHEN NEW.payload->'order' ? 'previousDate' THEN 'reschedule'
+               ELSE NEW.payload->>'operation' END;
+    IF op IN ('help','leave') THEN
+      SELECT login_name INTO helper_name FROM users WHERE id=(NEW.payload->>'helperId')::bigint;
+    END IF;
+    SELECT jsonb_build_object('date',service_day,'slot',slot,'durationSlots',duration_slots,
+                              'cart',COALESCE(cart_id,(NEW.payload->'order'->>'releasedCart')::bigint,0))
+      INTO trip FROM orders WHERE id=NEW.aggregate_id::bigint;
     INSERT INTO notifications(user_id,order_id,event_type,payload)
-    SELECT user_id,id,NEW.event_type,jsonb_build_object('state',state,'revision',revision)
+    SELECT user_id,id,NEW.event_type,trip || jsonb_build_object('operation',op,'helperName',helper_name,'state',state,'revision',revision)
       FROM orders WHERE id=NEW.aggregate_id::bigint
-    UNION ALL SELECT user_id,order_id,NEW.event_type,jsonb_build_object('orderId',order_id)
+    UNION ALL SELECT user_id,order_id,NEW.event_type,trip || jsonb_build_object('operation',op,'helperName',helper_name,'orderId',order_id)
       FROM helpers WHERE order_id=NEW.aggregate_id::bigint AND state='joined';
   END IF;
   RETURN NEW;
 END $$;
 CREATE OR REPLACE TRIGGER order_notice AFTER INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION mr_order_notice();
+
+ALTER TABLE helpers ADD COLUMN IF NOT EXISTS phone varchar(11);

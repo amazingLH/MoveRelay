@@ -4,6 +4,7 @@
 #include "desktop/theme.h"
 #include "domain/planner.h"
 #include "domain/registration.h"
+#include "presentation.h"
 #include <QWebSocket>
 #include <QtNetwork>
 #include <QtWidgets>
@@ -38,7 +39,7 @@ class LoginBanner final : public QWidget {
     };
     label(left, h * .13, 24, "MoveRelay", Qt::white, true);
     label(left + qRound(98*scale), h * .295, 54, "搬搭子", Qt::white, true);
-    label(left, h * .365, 20, "校园搬运互助与推车调度平台", QColor("#c6dfff"));
+    label(left, h * .365, 20, "校园搬运互助与调度平台", QColor("#c6dfff"));
     p.save();
     p.setClipRect(0, h * .45, w, h);
     for (int i = -10; i < 18; ++i) {
@@ -61,9 +62,29 @@ class LoginBanner final : public QWidget {
     p.drawPixmap(w * .48 - side / 2, h * .655 - side, side, side,
                  ui::symbol(6, Qt::white, side));
     label(a.x() - 18 * scale, h * .885, 17, "南门", Qt::white);
-    label(b.x() - 34 * scale, h * .505, 17, "松园宿舍", Qt::white);
+    label(b.x() - 34 * scale, h * .505, 17, "图书馆", Qt::white);
   }
 };
+class RouteCaption final : public QLabel {
+  QString endpoints, distances;
+  void formatRoute() {
+    if (endpoints.isEmpty()) return;
+    const QString line = endpoints + " · " + distances;
+    setText(fontMetrics().horizontalAdvance(line) <= contentsRect().width()
+                ? line : endpoints + "\n" + distances);
+  }
+  void resizeEvent(QResizeEvent *event) override {
+    QLabel::resizeEvent(event);
+    formatRoute();
+  }
+public:
+  void setRoute(QString path = {}, QString length = {}) {
+    endpoints = path;
+    distances = length;
+    formatRoute();
+  }
+};
+
 class Desk : public QWidget {
   Companion *assistant = nullptr;
   QLabel *guide = nullptr;
@@ -89,7 +110,7 @@ class Desk : public QWidget {
       w->setVisible(member);
     emptyOrders->setVisible(shown.empty());
     orders->setVisible(!shown.empty());
-    emptyOrders->setText(open ? "暂无可加入的助搬请求" : "这一天还没有预约");
+    emptyOrders->setText(open ? "暂无可加入的助搬请求" : orderDay->currentIndex()?"这一天还没有预约":"暂无预约");
     if (!member)
       detail->clear();
     for (auto b : choices)
@@ -119,6 +140,7 @@ class Desk : public QWidget {
     show("return", mine && taken);
     show("handoff", mine && taken);
     show("confirm", mine && j["state"] == "待确认");
+    choices["cancel"]->setText(j["state"] == "候补" ? "退出候补" : "取消预约");
     show("cancel",
          mine && (booked || j["state"] == "候补" || j["state"] == "待确认"));
     show("withdraw",
@@ -144,28 +166,177 @@ class Desk : public QWidget {
     request.setUrl(endpoint);
     channel.open(request);
   }
-  QString token, who, base;
+  QString token, who, base, accountName;
   QLineEdit *login, *password, *note, *message;
   QComboBox *vehicle, *src, *dst, *date, *slot, *duration, *people, *alt,
       *filter;
   QCheckBox *confirm;
   QStackedWidget *pages;
   QListView *orders;
-  QStringListModel model;
-  QLabel *status, *summary, *suggestion;
-  QTextBrowser *detail, *inbox, *stats;
+  QStandardItemModel model;
+  QLabel *status, *suggestion;
+  QPushButton *summary;
+  QTextBrowser *detail, *stats;
+  QListWidget *inbox;
+  QPushButton *moreNotices;
+  void loadNotices(bool resetList) {
+    const int generation=++noticeGeneration;
+    QString path="/notifications";
+    if(!resetList) path+="?beforeId="+moreNotices->property("before").toString();
+    api(path,{},[this,generation,resetList](O r){
+            if(generation!=noticeGeneration) return;
+            if(resetList) {
+              marker->clear();
+              inbox->clear();
+              showUnread(r["unread"].toInt());
+            }
+            moreNotices->setProperty("before",r["nextBeforeId"].toString());
+            moreNotices->setVisible(r["notifications"].toArray().size()==50);
+            for (auto v : r["notifications"].toArray()) {
+              auto n = v.toObject(), payload = n["payload"].toObject();
+              auto id = n["id"].toString(), code = n["type"].toString();
+              if (marker->text().isEmpty())
+                marker->setText(id);
+              QString body = "预约单 " + n["orderId"].toString() + "　" +
+                             display::event(code);
+              if (code == "order.updated" && payload.contains("state"))
+                body = "预约单 " + n["orderId"].toString() + "　" +
+                       display::state(payload["state"].toString());
+              if (!payload["operation"].toString().isEmpty())
+                body = "预约单 " + n["orderId"].toString() + "　" +
+                       display::event(payload["operation"].toString());
+              if (code == "ticket.closed")
+                body = "工单 " + payload["id"].toVariant().toString() +
+                       (payload["accepted"].toBool() ? " 已通过审核"
+                                                     : " 已被驳回");
+              const QString helperName=payload.value("helperName").toString();
+              if(!helperName.isEmpty())
+                body="预约单 "+n["orderId"].toString()+"　"+helperName+
+                     (payload.value("operation")=="leave"?" 已退出助搬":" 已加入助搬");
+              body = identity(n["ownerName"].toString(),n["role"].toString()) + "  ·  " + body;
+              const bool snapshot=payload.contains("durationSlots");
+              const auto trip=snapshot?payload:n;
+              if(!trip["date"].toString().isEmpty()) {
+                int start=trip["slot"].toInt();
+                body+=QString(snapshot?"\n通知时用车：":"\n订单记录：")+trip["date"].toString()+"  "+timeAt(start)+"–"+
+                  timeAt(start+trip["durationSlots"].toInt())+"　"+
+                  (trip["cart"].toInt()?cartLabel(trip["cart"].toInt()):QString("暂无车号"));
+              }
+              bool read = n["read"].toBool();
+              auto item = new QListWidgetItem(
+                  (read ? QString("（已读）") : QString("（未读）")) +
+                      display::localTime(n["createdAt"].toString()) + "　　 " +
+                      body,
+                  inbox);
+              item->setData(Qt::UserRole, id);
+              item->setData(Qt::UserRole + 1, read);
+              item->setData(Qt::UserRole + 2, QVariant::fromValue(n));
+              auto f = item->font();
+              f.setBold(!read);
+              item->setFont(f);
+              if (id == pickedNotice)
+                inbox->setCurrentItem(item);
+            }
+            if (!inbox->count())
+              inbox->addItem("暂无通知");
+          },
+          "GET");
+  }
+  QString pickedNotice;
+  QComboBox *orderDay;
+  QLabel *unreadBadge;
+  int noticeGeneration=0;
+  void showUnread(int count) {
+    unreadBadge->setText(QString("（%1）").arg(count));
+    unreadBadge->setVisible(count>0);
+  }
+  static QString identity(QString name,QString role) {
+    return role.isEmpty()?name:name+"（"+role+"）";
+  }
   QWidget *panel, *auth, *workspace;
   QLabel *connection;
   QPushButton *admin, *sendMessage, *refreshDetail;
   QLabel *emptyOrders, *marker;
   QScrollArea *viewport;
   Campus *map;
+  RouteCaption *routeSummary;
+  QPushButton *bookButton;
+  QPointer<QLabel> routeHint;
+  void promptDestination(const QString &hintText) {
+    ux::toast(this, hintText, true);
+    routeHint = findChild<QLabel *>("toast");
+  }
+  void updateRoute() {
+    map->a = src->currentData().toInt();
+    map->b = dst->currentData().toInt();
+    map->update();
+    const bool valid = map->ready();
+    if (routeHint && (valid || map->blank))
+      routeHint->hide();
+    bookButton->setEnabled(valid);
+    routeSummary->setStyleSheet(
+        valid ? "color:#174fc7;font-size:17px;font-weight:bold;"
+              : "color:#aa3447;font-size:15px;font-weight:600;");
+    if (!valid) routeSummary->setRoute();
+    if (map->blank)
+      routeSummary->setText("该校区暂无路线");
+    else if (map->choosingEnd())
+      routeSummary->setText(places().value(map->a) + "　→　请选择终点");
+    else if (!valid)
+      routeSummary->setText("路线不可用，请更换站点");
+    if (!valid)
+      routeSummary->setToolTip(routeSummary->text());
+    render();
+  }
   A jobs, shown, fleet, ledger;
-  QPlainTextEdit *tickets;
+  QTextBrowser *tickets;
+  A ticketRows, appealable;
+  QComboBox *number, *timeType, *timeNumber;
+  void numbers(QComboBox *box, int type, bool booking) {
+    if (box->view()->isVisible())
+      return;
+    const QSignalBlocker block(box);
+    int keep = box->currentData().toInt();
+    box->clear();
+    box->addItem(booking ? "自动分配" : "全部车号", 0);
+    for (auto v : fleet) {
+      auto row = v.toArray();
+      int id = row[0].toInt();
+      if (type && type != cartType(id))
+        continue;
+      QString reason;
+      if (booking) {
+        int start = slot->currentIndex(),
+            end = start + duration->currentIndex() + 1;
+        for (auto x : jobs) {
+          auto j = x.toObject();
+          if (j["date"] == date->currentData().toString() && j["cart"] == id &&
+              j["state"] != "取消" && j["state"] != "过期" &&
+              j["state"] != "完成" && j["slot"].toInt() < end &&
+              endSlot(j) > start)
+            reason = "已被预约";
+        }
+        if (row[1] != "available")
+          reason = display::state(row[1].toString());
+        if (end > daySlots)
+          reason = "超出用车时间";
+      }
+      box->addItem((type ? QString::number(id) + " 号" : cartLabel(id)) +
+                       (reason.isEmpty() ? QString() : "（" + reason + "）"),
+                   id);
+      if (!reason.isEmpty())
+        static_cast<QStandardItemModel *>(box->model())
+            ->item(box->count() - 1)
+            ->setEnabled(false);
+      if (keep == id)
+        box->setCurrentIndex(box->count() - 1);
+    }
+  }
   QPushButton *resolve;
   int pending = 0;
+  int preferredId = 0;
   int waitingCost = 3, walkCost = 1, relayBonus = 120;
-  QString selected;
+  QString selected, scrollToChat;
   using Done = std::function<void(O)>;
   void api(QString path, O body, Done done, QString method = "POST", Done failed = {}, QByteArray retryKey = {}) {
     QNetworkRequest req{QUrl(base + path)};
@@ -217,12 +388,13 @@ class Desk : public QWidget {
         else feedback(r["error"].toString(reply->errorString()), true);
         return;
       }
-      if (!failed && method != "GET" && path != "/users" && path != "/sessions" &&
-          !path.endsWith("/pass"))
-        feedback(r.contains("ticket") ? "工单已保存 #" + r["ticket"].toString()
-                 : path.endsWith("/read")   ? "通知已标记为已读"
-                 : path.endsWith("/device") ? "车辆状态已更新"
-                                            : "请求已成功处理");
+      if (!failed && r.contains("ticket"))
+        feedback(path.endsWith("/resolve")
+                     ? "工单已处理，已通知提交人"
+                     : "工单 " + r["ticket"].toString() +
+                           " 已提交，等待平台管理员审核，结果见通知中心");
+      else if (path.endsWith("/device"))
+        feedback("车辆状态已更新");
       done(r);
     });
   }
@@ -233,6 +405,8 @@ class Desk : public QWidget {
       assistant->hide();
     }
     token.clear();
+    showUnread(0);
+    orderDay->setCurrentIndex(0);
     channel.abort();
     cursor = "0";
     selected.clear();
@@ -241,6 +415,7 @@ class Desk : public QWidget {
     schedule->setColumnCount(0);
     fleet = A{};
     filter->setCurrentIndex(0);
+    pickedNotice.clear();
     auth->show();
     admin->hide();
     tickets->clear();
@@ -249,50 +424,87 @@ class Desk : public QWidget {
     shown = A{};
     // Hide unavailable order actions before the stacked layout measures them.
     adapt();
-    model.setStringList({});
+    model.clear();
     inbox->clear();
     detail->clear();
     stats->clear();
-    summary->clear();
+    summary->setText({});
+    ticketRows = A{};
+    appealable = A{};
     note->clear();
     message->clear();
     pages->setCurrentIndex(0);
     if (firstPage)
       firstPage->setChecked(true);
   }
-  void refresh() {
+  void refresh(bool reloadDetail=false) {
     if (token.isEmpty() || pending)
       return;
     api(
         "/dashboard", {},
-        [this](O r) {
+        [this,reloadDetail](O r) {
           jobs = r["jobs"].toArray();
+          {
+            QSignalBlocker guard(orderDay);
+            const auto previous=orderDay->currentData();
+            QStringList days;
+            for(int i=0;i<date->count();++i) days<<date->itemData(i).toString();
+            for(auto v:jobs) {
+              const auto j=v.toObject();
+              if(j["mine"].toBool()||j["helping"].toBool()) days<<j["date"].toString();
+            }
+            days.removeDuplicates();
+            days.sort();
+            orderDay->clear();
+            orderDay->addItem("全部预约",QString());
+            for(auto day:days) orderDay->addItem(day,day);
+            orderDay->setCurrentIndex(qMax(0,orderDay->findData(previous)));
+          }
           fleet = r["fleet"].toArray();
           ledger = r["ledger"].toArray();
           who = r["userId"].toString();
           if (!who.isEmpty() && qEnvironmentVariableIsSet("MR_SCOPE"))
             assistant->account(qEnvironmentVariable("MR_SCOPE") + ":" + who +
                                ":" + login->text());
-          QStringList lines;
-          for (auto v : r["tickets"].toArray())
-            lines << v.toString();
-          tickets->setPlainText(lines.isEmpty() ? "暂无工单"
-                                                : lines.join("\n"));
+          ticketRows = r["ticketRows"].toArray();
+          appealable = r["appealable"].toArray();
+          QList<QStringList> rows{
+              {"工单","提交人","提交时间", "类型", "关联对象", "情况说明", "审核进度"}};
+          for (auto v : ticketRows) {
+            auto t = v.toObject();
+            bool report = t["kind"] == "report";
+            rows.append(QStringList{
+                t["id"].toString(),identity(t["author"].toString(),t["role"].toString()),display::localTime(t["createdAt"].toString()), report ? "车辆报修" : "扣分申诉",
+                report ? cartLabel(t["ref"].toInt())
+                       : "预约单 " + QString::number(t["ref"].toInt()),
+                t["text"].toString(), display::state(t["state"].toString())});
+          }
+          tickets->setHtml(display::heading("工单记录") +
+                           "<p>"
+                           "由平台管理员审核，处理结果会发送至通知中心。申诉通"
+                           "过后自动退回扣分。</p>" +
+                           (rows.size() > 1 ? display::table(rows)
+                                            : QString("<p>暂无工单</p>")));
           resolve->setVisible(r["roles"].toArray().contains("admin"));
           admin->setVisible(r["roles"].toArray().contains("admin"));
+          showUnread(r["unread"].toInt());
+          const auto roles=r["roles"].toArray();
+          const QString role=roles.contains("student")?"学生":roles.contains("volunteer")?"志愿者":
+              roles.contains("teacher")?"教师":roles.contains("staff")?"校内其他人员":"未设置";
           summary->setText(
-              QString("账号 %1    ·    信用积分 %2    ·    %3 辆车")
-                  .arg(who)
+              QString("用户：%1  ·  身份：%2  ·  信用积分：%3  ·  车辆：%4 辆")
+                  .arg(accountName,role)
                   .arg(r["credits"].toInt())
                   .arg(fleet.size()));
           render();
+          if(reloadDetail && !selected.isEmpty() && !filter->currentIndex()) showDetail();
         },
         "GET");
   }
   void render() {
     if (token.isEmpty())
       return;
-    QStringList labels;
+    model.clear();
     shown = A{};
     int keep = -1, finished = 0, waiting = 0;
     QSet<int> closed, personal;
@@ -302,14 +514,13 @@ class Desk : public QWidget {
         closed.insert(car.toArray()[0].toInt());
     for (auto v : jobs) {
       O j = v.toObject();
-      if (j["date"] != date->currentData().toString())
-        continue;
+      const bool currentDay=j["date"]==date->currentData().toString();
       QString id = QString::number(j["id"].toInt());
       int s = j["slot"].toInt(), n = j["durationSlots"].toInt();
       bool mine = j["mine"].toBool() || j["helping"].toBool();
-      if (j["state"] != "取消" && j["state"] != "过期") {
+      if (currentDay && j["state"] != "取消" && j["state"] != "过期") {
         active << j;
-        if (mine)
+        if (mine && j["state"] != "完成")
           for (int k = s; k < s + n; k++)
             personal.insert(k);
         if (j["state"] == "完成")
@@ -318,36 +529,53 @@ class Desk : public QWidget {
           waiting++;
       }
       if (filter->currentIndex() == 0
-              ? !mine
-              : mine || !j["need"].toBool() || j["matched"].toBool() ||
+              ? !mine || (orderDay->currentIndex()>0 && j["date"]!=orderDay->currentData().toString())
+              : !currentDay || mine || !j["need"].toBool() || j["matched"].toBool() ||
                     j["state"] != "预约")
         continue;
       if (id == selected)
-        keep = labels.size();
-      labels
-          << QString(
-                 "#%1    %2–%3     %4 → %5    ·    %6\n%9    ·    助搬 %7/%8")
-                 .arg(id, timeAt(s), timeAt(s + n), places()[j["from"].toInt()],
-                      places()[j["to"].toInt()], j["state"].toString())
-                 .arg(j["count"].toInt())
-                 .arg(j["limit"].toInt())
-                 .arg(j["cart"].toInt() ? QString("%1 号%2")
-                                              .arg(j["cart"].toInt())
-                                              .arg(cartName(j["cart"].toInt()))
-                                        : "等待分配");
+        keep = shown.size();
+      const bool helping = j["helping"].toBool();
+      const QString state = j["state"].toString();
+      QString title = QString("%1 号预约单    %2  %3–%4     %5 → %6")
+          .arg(id, j["date"].toString(), timeAt(s), timeAt(s+n),
+               places()[j["from"].toInt()], places()[j["to"].toInt()]);
+      if (filter->currentIndex()) {
+        title.prepend(identity(j["ownerName"].toString(),j["ownerRole"].toString())+" 预约的 ");
+      } else {
+        const auto owner = helping ? j["ownerName"].toString() : accountName;
+        title += "    ·    " + (owner.isEmpty() ? QString("他人") : owner) + " 预约";
+        if (helping) title += "（"+accountName+" 参与帮忙）";
+      }
+      QString hint = cartLabel(j["cart"].toInt()) + QString("    ·    助搬 %1/%2")
+          .arg(j["count"].toInt()).arg(j["limit"].toInt());
+      if (state!="预约") hint += "    ·    "+state;
+      auto item = new QStandardItem(title+"\n"+hint);
+      item->setData(helping,Qt::UserRole);
+      item->setToolTip(item->text());
+      model.appendRow(item);
       shown.append(j);
     }
-    model.setStringList(labels);
-    schedule->setColumnCount(fleet.size());
-    for (int col = 0; col < fleet.size(); ++col) {
-      int id = fleet.at(col).toArray().at(0).toInt();
+    numbers(number, vehicle->currentData().toInt(), true);
+    numbers(timeNumber, timeType->currentData().toInt(), false);
+    schedule->setColumnCount(0);
+    for (auto car : fleet) {
+      int id = car.toArray()[0].toInt();
+      if (timeType->currentData().toInt() &&
+          cartType(id) != timeType->currentData().toInt())
+        continue;
+      if (timeNumber->currentData().toInt() &&
+          id != timeNumber->currentData().toInt())
+        continue;
+      int col = schedule->columnCount();
+      schedule->insertColumn(col);
       schedule->setHorizontalHeaderItem(col,
-                                        new QTableWidgetItem(cartName(id)));
-      for (int r = 0; r < 20; r++) {
+                                        new QTableWidgetItem(cartLabel(id)));
+      for (int r = 0; r < daySlots; r++) {
         bool busy = false;
         for (const auto &j : active) {
           int begin = j["slot"].toInt();
-          if (j["cart"] == id && begin <= r &&
+          if (j["state"] != "完成" && j["cart"] == id && begin <= r &&
               r < begin + j["durationSlots"].toInt()) {
             busy = true;
             break;
@@ -362,9 +590,6 @@ class Desk : public QWidget {
                                          : busy ? "已预约"
                                                 : "可预约");
         item->setTextAlignment(Qt::AlignCenter);
-        item->setData(Qt::UserRole, busy || id >= vehicle->count() ? 0 : id);
-        if (off || past)
-          item->setFlags(Qt::NoItemFlags);
         item->setBackground(QColor(off || past ? "#F1F4F8"
                                    : busy      ? "#E8EEFD"
                                                : "#E1F8EF"));
@@ -380,57 +605,65 @@ class Desk : public QWidget {
       detail->clear();
     }
     if (keep >= 0)
-      orders->setCurrentIndex(model.index(keep));
+      orders->setCurrentIndex(model.index(keep,0));
     else
       selected.clear();
     adapt();
-    stats->setPlainText(
-        QString("当日有效记录   %1      已完成   %2      候补   %3\n\n")
-            .arg(active.size())
-            .arg(finished)
-            .arg(waiting));
-    const QHash<QString, QString> states{{"available", "可用"},
-                                         {"inspection", "检查中"},
-                                         {"repair", "维修中"},
-                                         {"disabled", "停用"}};
-    for (auto c : fleet)
-      stats->append(
-          QString("车辆 %1    %2    %3   %4")
-              .arg(c.toArray()[0].toInt())
-              .arg(places().value(c.toArray()[2].toInt() - 1),
-                   states.value(c.toArray()[1].toString(), "状态未知"))
-              .arg(cartName(c.toArray()[0].toInt())));
     int totalSlots = 0;
-    QVector<int> heat(20, 0);
+    QHash<int, int> load;
+    QVector<int> heat(daySlots, 0);
     for (auto j : active)
       if (j["cart"].toInt() > 0) {
         int s = j["slot"].toInt();
-        for (int k = s; k < qMin(20, s + j["durationSlots"].toInt()); k++) {
+        for (int k = s; k < qMin(daySlots, s + j["durationSlots"].toInt()); k++) {
           heat[k]++;
+          load[j["cart"].toInt()]++;
           totalSlots++;
         }
       }
-    stats->append(
-        QString("当日已分配时段占比 %1%")
-            .arg(100. * totalSlots / qMax(1, fleet.size() * 20), 0, 'f', 1));
-    stats->append("时段占用分布");
-    for (int i = 0; i < 20; i++)
+    QList<QStringList> cars{{"车辆", "当前位置", "运行状态", "当日安排"}};
+    for (auto v : fleet) {
+      auto c = v.toArray();
+      int id = c[0].toInt();
+      cars.append(QStringList{cartLabel(id), places().value(c[2].toInt() - 1),
+                              display::state(c[1].toString()),
+                              QString::number(load[id] * 30) + " 分钟"});
+    }
+    QStringList overview{"有效预约", "已完成", "候补中", "时段占用率"};
+    QStringList values{
+        QString::number(active.size()), QString::number(finished),
+        QString::number(waiting),
+        QString::number(100. * totalSlots / qMax(1, daySlots * fleet.size()), 'f',
+                        1) +
+            "%"};
+    QStringList peak, points;
+    for (int i = 0; i < daySlots; ++i)
       if (heat[i])
-        stats->append(timeAt(i) + "    " + QString("■").repeated(heat[i]) +
-                      "    " + QString::number(heat[i]));
-    stats->append("我的积分流水（最近 20 条）");
+        peak << "<b style='color:#075e59;background-color:#c7eee8'>　"+timeAt(i)+"–"+timeAt(i+1)+" · "+QString::number(heat[i])+" 辆　</b>";
     for (auto v : ledger)
-      stats->append(v.toString());
-    auto cmp = plan::solve(jobs, date->currentData().toString());
-    stats->append(
-        QString("低车号基线 %1  ·  实际接力机会 %2  ·  三车重排上限 %3")
-            .arg(cmp.baselineFeasible ? QString::number(cmp.baseline)
-                                      : QString("不可行"))
-            .arg(cmp.actual)
-            .arg(cmp.optimal));
-    int best = INT_MAX, nearest = -1;
+      points << QString(v.toString()).replace("#", "预约单 ").toHtmlEscaped();
+    auto bar = stats->verticalScrollBar();
+    int old = bar->value();
+    stats->setHtml(
+        display::heading("当日概览") + display::table({overview, values}) +
+        display::heading("时段分布") +
+        (peak.empty() ? QString("暂无安排") : peak.join("　 /　 ")) +
+        display::heading("信用积分 · 最近 20 条") +
+        (points.empty() ? QString("暂无积分变动") : points.join("<br>")) +
+        display::heading("车辆明细") + display::table(cars,3));
+    bar->setValue(old);
+    preferredId = 0;
+    map->pickup = -1;
+    map->update();
+    if (!map->ready()) {
+      suggestion->setText(routeSummary->text());
+      suggestion->setToolTip({});
+      return;
+    }
+    QHash<int, int> distances;
+    int best = INT_MAX, nearest = -1, pickupScore = INT_MAX, pickupMeters = 0;
     QString why;
-    for (int s = slot->currentIndex(); s + duration->currentIndex() < 20; s++) {
+    for (int s = slot->currentIndex(); s + duration->currentIndex() < daySlots; s++) {
       int end = s + duration->currentIndex() + 1;
       bool clash = false;
       for (int i = s; i < end; i++)
@@ -443,7 +676,13 @@ class Desk : public QWidget {
       for (auto v : fleet) {
         auto car = v.toArray();
         int c = car[0].toInt(), pos = car[2].toInt() - 1;
-        if (closed.contains(c) || pos < 0 || pos >= 5)
+        if (closed.contains(c) || pos < 0 || pos >= places().size())
+          continue;
+        if (number->currentData().toInt() && number->currentData().toInt() != c)
+          continue;
+        if (vehicle->currentData().toInt()
+                ? vehicle->currentData().toInt() != cartType(c)
+                : (!number->currentData().toInt() && c >= 10))
           continue;
         int last = -1, used = 0;
         bool free = true;
@@ -451,7 +690,7 @@ class Desk : public QWidget {
           if (j["cart"] == c) {
             int a = j["slot"].toInt(), b = a + j["durationSlots"].toInt();
             used += b - a;
-            if (a < end && b > s)
+            if (j["state"] != "完成" && a < end && b > s)
               free = false;
             if (b <= s && b > last) {
               last = b;
@@ -460,7 +699,9 @@ class Desk : public QWidget {
           }
         if (!free)
           continue;
-        int distance = map->route(pos, src->currentIndex()).first;
+        if (!distances.contains(pos))
+          distances.insert(pos, map->route(pos, map->a).first);
+        int distance = distances.value(pos);
         if (distance >= 100000)
           continue;
         if (nearest < 0)
@@ -468,28 +709,25 @@ class Desk : public QWidget {
         int wait = (s - slot->currentIndex()) * 30,
             bonus = last == s && distance == 0 ? relayBonus : 0;
         int score = distance * walkCost + wait * waitingCost + used * 5 - bonus;
-        if (vehicle->currentIndex() && vehicle->currentIndex() != c)
-          score += 100;
+        if (!wait && score < pickupScore) {
+          pickupScore = score;
+          pickupMeters = distance;
+          map->pickup = pos;
+          preferredId = c;
+        }
         if (score < best) {
           best = score;
-          why =
-              QString("推荐 %1  ·  %2 号%3     取车距离 %4 米     等待 %5 分钟")
-                  .arg(timeAt(s))
-                  .arg(c)
-                  .arg(cartName(c))
-                  .arg(distance)
-                  .arg(wait);
+          const QString pickup =
+              distance == 0 ? QString("起点取车")
+                            : QString("另需取车约 %1 米").arg(distance);
+          why = QString("推荐 %1  ·  %2  ·  %3")
+                    .arg(timeAt(s), cartLabel(c), pickup);
+          if (wait)
+            why += QString("  ·  等待 %1 分钟").arg(wait);
           suggestion->setToolTip(
-              QString("综合分 %1（越低越好）\n路程 %2  ·  等待 %3  ·  负载 %4  "
-                      "·  接力奖励 %5  ·  非首选 %6")
-                  .arg(score)
-                  .arg(distance * walkCost)
-                  .arg(wait * waitingCost)
-                  .arg(used * 5)
-                  .arg(bonus)
-                  .arg(vehicle->currentIndex() && vehicle->currentIndex() != c
-                           ? 100
-                           : 0));
+              QString("排序分 "
+                      "%1，综合取车距离、等待、车辆负载和接力机会，越低越优先")
+                  .arg(score));
         }
       }
     }
@@ -498,11 +736,20 @@ class Desk : public QWidget {
     suggestion->setText(nearest < 0 ? "没有合适的连续时段，可尝试候补或更换日期"
                                     : why + "\n最近空闲 " + timeAt(nearest) +
                                           "   ·   以提交时服务端分配为准");
+    const QString pickupText = map->pickup < 0 ? QString("当前时段取车地待定")
+        : pickupMeters ? QString("另需取车约 %1 米").arg(pickupMeters)
+                       : QString("出发地取车，0 米");
+    routeSummary->setRoute(
+        QString("%1（出发地）→ %2（目的地）").arg(places().value(map->a), places().value(map->b)),
+        QString("搬运约 %1 米（%2）").arg(map->route(map->a, map->b).first).arg(pickupText));
+    routeSummary->setToolTip(suggestion->text() + "\n" + suggestion->toolTip());
   }
   O form() {
-    return {{"preferredCart", vehicle->currentIndex()},
-            {"from", src->currentIndex()},
-            {"to", dst->currentIndex()},
+    return {{"preferredCart", preferredId},
+            {"requiredCart", number->currentData().toInt()},
+            {"requiredType", vehicle->currentData().toInt()},
+            {"from", src->currentData().toInt()},
+            {"to", dst->currentData().toInt()},
             {"slot", slot->currentIndex()},
             {"date", date->currentData().toString()},
             {"durationSlots", duration->currentIndex() + 1},
@@ -513,13 +760,72 @@ class Desk : public QWidget {
              alt->currentIndex() ? A{alt->currentIndex() - 1} : A{}},
             {"confirm", confirm->isChecked()}};
   }
+  bool helperForm(O &body, QString order) {
+    QDialog dialog(this);
+    dialog.setWindowTitle("确认助搬 · 预约单 "+order);
+    dialog.setMinimumWidth(420);
+    auto formLayout = new QFormLayout(&dialog);
+    formLayout->setContentsMargins(22,20,22,20);
+    formLayout->setSpacing(12);
+    auto user = new QLineEdit(accountName);
+    user->setReadOnly(true);
+    auto mobile = new QLineEdit;
+    mobile->setPlaceholderText("请输入 11 位中国大陆手机号");
+    formLayout->addRow("用户名：",user);
+    formLayout->addRow("手机号：",mobile);
+    auto hint = new QLabel("确认后占用该时段，手机号仅本人及预约发起人在用车期间可见。");
+    hint->setWordWrap(true);
+    hint->setStyleSheet("color:#ad3046;font-size:13px");
+    formLayout->addRow(hint);
+    auto buttons = new QDialogButtonBox;
+    buttons->addButton("取消",QDialogButtonBox::RejectRole);
+    buttons->addButton("确认助搬",QDialogButtonBox::AcceptRole)->setObjectName("primary");
+    formLayout->addRow(buttons);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{
+      if (!validMobile(mobile->text())) {
+        hint->setText("手机号格式不正确，请输入 11 位有效的中国大陆手机号。");
+        mobile->setFocus();
+        return;
+      }
+      dialog.accept();
+    });
+    mobile->setFocus();
+    const auto session=token;
+    if (!dialog.exec() || session!=token) return false;
+    body["phone"]=mobile->text();
+    return true;
+  }
   void action(QString suffix, O payload = {}, QString method = "POST") {
+    if ((suffix.isEmpty() || suffix == "/reschedule") && !map->ready())
+      return feedback(routeSummary->text(), true);
+    if ((suffix.isEmpty() || suffix == "/reschedule") &&
+        (map->blank || !(number->model()->flags(number->model()->index(
+                             number->currentIndex(), 0)) &
+                         Qt::ItemIsEnabled)))
+      return feedback(number->currentText().contains("已被预约") ?
+                      "该车在该时间段已被预约，请更换车号或时间" :
+                      number->currentText()+"，请重新选择车辆或时间", true);
+    if (suffix.isEmpty()) {
+      for(auto v:jobs) {
+        const auto j=v.toObject();
+        if ((j["mine"].toBool() || j["helping"].toBool()) && j["date"]==payload["date"] &&
+            (j["state"]=="预约" || j["state"]=="待确认" || j["state"]=="搬运中") &&
+            j["slot"].toInt()<endSlot(payload) && endSlot(j)>payload["slot"].toInt())
+          return feedback("你在该时间段已有预约或助搬安排，请更换时间",true);
+      }
+    }
+    if (suffix=="/helpers" && method=="POST") {
+      const auto order=selected;
+      if (!helperForm(payload,order) || selected!=order) return;
+    }
     if (pending)
       return feedback("上一个请求处理中，请稍候");
     if (!suffix.isEmpty() && selected.isEmpty()) {
       feedback("请先选择订单", true);
       return;
     }
+    const auto targetOrder = selected;
     if ((suffix == "/withdraw" || method == "DELETE") &&
         QMessageBox::question(this, "操作确认",
                               suffix == "/withdraw"
@@ -530,13 +836,15 @@ class Desk : public QWidget {
         QMessageBox::question(this, "取消", "确认释放本单占用？") !=
             QMessageBox::Yes)
       return;
+    if (!suffix.isEmpty() && selected != targetOrder)
+      return feedback("订单已切换，请重新选择后操作", true);
     for (auto v : shown)
       if (QString::number(v.toObject()["id"].toInt()) == selected)
         payload["revision"] = v.toObject()["revision"];
     api(
         "/orders" + (suffix.isEmpty() ? QString() : "/" + selected + suffix),
         payload,
-        [this, suffix](O r) {
+        [this, suffix, sentText = payload.value("message").toString()](O r) {
           const QString state = r["state"].toString();
           auto msg = QHash<QString, QString>{{"/withdraw",
                                               "助搬已撤销，车辆预约已保留"},
@@ -553,16 +861,278 @@ class Desk : public QWidget {
                                         : state == "waitlisted"
                                             ? "已加入候补，打开订单查看排位"
                                             : "预约成功");
-          feedback(msg + "  #" + r["orderId"].toString());
+          if (r["cartId"].toInt() &&
+              (suffix.isEmpty() || suffix == "/reschedule"))
+            msg += "　" + cartLabel(r["cartId"].toInt());
+          feedback(msg + "  ·  预约单 " + r["orderId"].toString());
           if (suffix.isEmpty() || suffix == "/helpers") {
+            orderDay->setCurrentIndex(0);
             filter->setCurrentIndex(0);
-            selected = r["orderId"].toString();
+            selectOrder(r["orderId"].toString());
           }
-          if (suffix == "/message")
-            message->clear();
-          refresh();
+          if (suffix == "/message" && selected==r.value("orderId").toString()) {
+            if (message->text() == sentText) message->clear();
+            scrollToChat=selected;
+          }
+          refresh(suffix=="/message" || suffix.isEmpty() || suffix=="/helpers");
         },
         method);
+  }
+  QString orderHtml(const QString &id, O r) {
+    QStringList members, chat, events;
+    const auto memberRoles=r["memberRoles"].toArray();
+    for (auto x : r["memberNames"].toArray())
+      members << identity(x.toString(),memberRoles.at(members.size()).toString());
+    for(auto v:r["conversation"].toArray()) {
+      auto line=v.toObject();
+      bool mine=line.value("mine").toBool();
+      QString gap="<td width='28%'></td>";
+      QString bubble=QString("<td bgcolor='%1' align='%2'><small style='color:#506687'>%3　%4</small><br>%5</td>")
+        .arg(mine?"#d8eaff":"#ffffff",mine?"right":"left",
+             identity(line.value("name").toString(),line.value("role").toString()).toHtmlEscaped(),display::localTime(line.value("time").toString()),
+             line.value("body").toString().toHtmlEscaped().replace("\n","<br>"));
+      chat<<"<table width='100%' cellspacing='6' cellpadding='9'><tr>"+(mine?gap+bubble:bubble+gap)+"</tr></table>";
+    }
+    for (auto x : r["timeline"].toArray())
+      events << display::localTime(x.toString()) + "　" +
+                    display::event(x.toString().section(' ', -1));
+    int start = r["slot"].toInt();
+    QString info = display::heading("预约单 " + id + "　·　" +
+                                   display::state(r["state"].toString())) +
+        display::table({{"用车日期", "用车时段", "车辆"},
+                        {r["date"].toString(), timeAt(start) + " – " + timeAt(start + slotCount(r)),
+                         !r["cartId"].toInt() && (r["state"] == "cancelled" || r["state"] == "expired")
+                             ? QString("已结束，无占用") : cartLabel(r["cartId"].toInt())},
+                        {"出发地 · " + places().value(r["from"].toInt()),
+                         "目的地 · " + places().value(r["to"].toInt()),
+                         "助搬需求 · " + QString::number(r["needHelper"].toBool()?r["helperLimit"].toInt():0) + " 人"}}) +
+        display::heading("集合与成员") +
+        display::table({{"成员用户名", "集合说明","取车截止时间","操作记录"},
+                        {members.join("、"), r["note"].toString().isEmpty()
+                          ? QString("未填写") : r["note"].toString(),
+                          r["state"]=="booked"?display::localTime(r["pickupUTC"].toString()):QString("—"),
+                          events.isEmpty()?QString("暂无记录"):events.join("\n")}});
+    for (auto contact : r["contacts"].toArray())
+      info += "<p><b>助搬联系</b>　" + contact.toString().toHtmlEscaped() + "</p>";
+    if (r["position"].toInt())
+      info += "<p>候补排位　第 " +
+              QString::number(r["position"].toInt()) + " 位</p>";
+    if (r["state"] == "confirming")
+      info += "<p>确认截止　" +
+              display::localTime(r["confirmUTC"].toString()) + "</p>";
+    return info+display::heading("成员留言")+
+        "<table width='100%' bgcolor='#f1f5fb' cellspacing='0' cellpadding='8'><tr><td>"+
+        (chat.isEmpty()?QString("<p align='center' style='color:#637994'>暂无留言</p>"):chat.join(""))+"</td></tr></table>";
+  }
+
+  void editBooking(const QString &id,const O &r) {
+    QDialog dialog(this);
+    dialog.setWindowTitle("预约改期 · "+id+" 号预约单");
+    dialog.setMinimumWidth(660);
+    QGridLayout g(&dialog);
+    g.setContentsMargins(22,20,22,20);
+    g.setSpacing(12);
+    ui::Select day,origin,target,type,car,start,length,helpers,backup;
+    QLineEdit memo(r.value("note").toString());
+    memo.setMaxLength(160);
+    QCheckBox check("补位后限时确认");
+    check.setChecked(r.value("confirm").toBool());
+    auto field=[&](int row,int col,QString title,QWidget *editor) {
+      g.addWidget(new QLabel(title+"："),row,col,Qt::AlignRight);
+      g.addWidget(editor,row,col+1);
+    };
+    g.setColumnStretch(1,1);
+    g.setColumnStretch(3,1);
+    for(int i=0;i<date->count();++i) day.addItem(date->itemData(i).toString(),date->itemData(i));
+    day.setCurrentIndex(day.findData(r.value("date").toString()));
+    for(int i=0;i<src->count();++i) {
+      origin.addItem(src->itemText(i),src->itemData(i));
+      target.addItem(src->itemText(i),src->itemData(i));
+    }
+    origin.setCurrentIndex(origin.findData(r.value("from").toInt()));
+    target.setCurrentIndex(target.findData(r.value("to").toInt()));
+    for(int i=0;i<vehicle->count();++i) type.addItem(vehicle->itemText(i),vehicle->itemData(i));
+    int old=r.value("cartId").toInt();
+    type.setCurrentIndex(type.findData(cartType(old)));
+    for(auto pair:{qMakePair(&start,slot),qMakePair(&length,duration),qMakePair(&helpers,people),qMakePair(&backup,alt)})
+      for(int i=0;i<pair.second->count();++i) pair.first->addItem(pair.second->itemText(i));
+    start.setCurrentIndex(r.value("slot").toInt());
+    length.setCurrentIndex(slotCount(r)-1);
+    helpers.setCurrentIndex(r.value("needHelper").toBool()?r.value("helperLimit").toInt(1):0);
+    auto alternatives=r.value("alternatives").toArray();
+    if(!alternatives.isEmpty()) backup.setCurrentIndex(alternatives.first().toInt()+1);
+    field(0,0,"用车日期",&day);
+    field(0,2,"助搬人数",&helpers);
+    field(1,0,"出发地",&origin);
+    field(1,2,"目的地",&target);
+    field(2,0,"开始时间",&start);
+    field(2,2,"用车时长",&length);
+    field(3,0,"车型",&type);
+    field(3,2,"车号",&car);
+    field(4,0,"备选时段",&backup);
+    g.addWidget(&check,4,2,1,2,Qt::AlignRight);
+    g.addWidget(new QLabel("备注："),5,0,Qt::AlignRight);
+    g.addWidget(&memo,5,1,1,3);
+    QLabel hint("改期成功后释放原车和时段，原取车码失效。改期失败将保留原预约。");
+    hint.setStyleSheet("color:#ae3046;font-size:13px");
+    hint.setWordWrap(true);
+    g.addWidget(&hint,6,0,1,4);
+    auto refill=[&] {
+      int keep=car.count()?car.currentData().toInt():old;
+      car.clear();
+      car.addItem("自动分配",0);
+      int first=start.currentIndex(), end=first+length.currentIndex()+1;
+      for(auto v:fleet) {
+        auto c=v.toArray();
+        int n=c[0].toInt();
+        if(type.currentData().toInt() && type.currentData().toInt()!=cartType(n)) continue;
+        QString reason;
+        for(auto x:jobs) {
+          auto j=x.toObject();
+          if(j.value("id").toInt()!=id.toInt() && j.value("cart")==n && j.value("date")==day.currentText() &&
+             j.value("slot").toInt()<end && endSlot(j)>first &&
+             QStringList{"预约","待确认","搬运中"}.contains(j.value("state").toString())) reason="已被预约";
+        }
+        if(c[1]!="available") reason=display::state(c[1].toString());
+        car.addItem(cartLabel(n)+(reason.isEmpty()?QString():"（"+reason+"）"),n);
+        if(!reason.isEmpty()) static_cast<QStandardItemModel*>(car.model())->item(car.count()-1)->setEnabled(false);
+        if(keep==n) car.setCurrentIndex(car.count()-1);
+      }
+    };
+    for(auto box:{&day,&start,&length,&type})
+      connect(box,QOverload<int>::of(&QComboBox::currentIndexChanged),&dialog,refill);
+    refill();
+    QPushButton ok("确定"),cancel("取消");
+    ok.setObjectName("primary");
+    g.addWidget(&cancel,7,2);
+    g.addWidget(&ok,7,3);
+    connect(&cancel,&QPushButton::clicked,&dialog,&QDialog::reject);
+    connect(&ok,&QPushButton::clicked,&dialog,[&] {
+      if(origin.currentData()==target.currentData()) return hint.setText("出发地和目的地不能相同");
+      if(day.currentIndex()<0 || start.currentIndex()+length.currentIndex()+1>daySlots ||
+         QDateTime(day.currentData().toDate(),QTime(8,0).addSecs(1800*start.currentIndex()))<=QDateTime::currentDateTime())
+        return hint.setText("请选择尚未开始且不晚于 22:00 结束的时段");
+      if(backup.currentIndex() && (backup.currentIndex()-1<=start.currentIndex() || backup.currentIndex()+length.currentIndex()>daySlots))
+        return hint.setText("备选时间应晚于开始时间，且用车结束不得超过 22:00");
+      if(!(car.model()->flags(car.model()->index(car.currentIndex(),0)) & Qt::ItemIsEnabled))
+        return hint.setText("所选车辆在该时段不可用，请重新选择");
+      dialog.accept();
+    });
+    if(dialog.exec()!=QDialog::Accepted) return;
+    O body{{"date",day.currentText()},{"from",origin.currentData().toInt()},{"to",target.currentData().toInt()},
+           {"slot",start.currentIndex()},{"durationSlots",length.currentIndex()+1},
+           {"requiredCart",car.currentData().toInt()},{"requiredType",type.currentData().toInt()},
+           {"need",helpers.currentIndex()>0},{"helperLimit",qMax(1,helpers.currentIndex())},
+           {"note",memo.text()},{"confirm",check.isChecked()},{"revision",r.value("revision")},
+           {"alternatives",backup.currentIndex()?A{backup.currentIndex()-1}:A{}}};
+    api("/orders/"+id+"/reschedule",body,[this,id](O result) {
+      date->setCurrentIndex(date->findData(result.value("date").toString()));
+      orderDay->setCurrentIndex(0);
+      selectOrder(id);
+      detail->clear();
+      feedback(result.value("state")=="booked"?"改期成功　"+cartLabel(result.value("cartId").toInt()):QString("候补时间已更新"));
+      refresh(true);
+    });
+  }
+
+  void showPass(O r) {
+    QDialog d(this);
+    d.setWindowTitle(r.value("op")=="return"?"还车码":"取车码");
+    QVBoxLayout layout(&d);
+    layout.setContentsMargins(24,20,24,20);
+    QLabel hint;
+    QLineEdit code(r.value("code").toString());
+    code.setReadOnly(true);
+    code.setAlignment(Qt::AlignCenter);
+    code.setMinimumWidth(310);
+    code.setStyleSheet("font: bold 25px Consolas;color:#17499b;background:#edf5ff;padding:12px;");
+    layout.addWidget(&code);
+    layout.addWidget(&hint);
+    QHBoxLayout buttons;
+    layout.addLayout(&buttons);
+    QPushButton copy("复制"),close("关闭");
+    copy.setObjectName("primary");
+    buttons.addWidget(&copy);
+    buttons.addWidget(&close);
+    connect(&close,&QPushButton::clicked,&d,&QDialog::accept);
+    connect(&copy,&QPushButton::clicked,&d,[&] {
+      QApplication::clipboard()->setText(code.text());
+      copy.setText("已复制");
+    });
+    QTimer timer;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    auto tick=[&] {
+      int left=r.value("remaining").toInt(120)-int(elapsed.elapsed()/1000);
+      if(left>0) hint.setText(QString("剩余 %1 秒有效，重复查看不会延长时间").arg(left));
+      else {
+        timer.stop(); code.clear(); copy.setEnabled(false);
+        hint.setText("已过期，请关闭后重新生成");
+      }
+    };
+    connect(&timer,&QTimer::timeout,&d,tick);
+    tick(); timer.start(250);
+    d.exec();
+  }
+
+  void openNotice(O n, const QString &noticeText) {
+    auto dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+    dialog->setWindowTitle("通知详情");
+    dialog->resize(qMin(740, width()-48), qMin(580, height()-48));
+    auto layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(20, 18, 20, 18);
+    auto title = new QLabel(noticeText, dialog);
+    title->setTextFormat(Qt::PlainText);
+    title->setWordWrap(true);
+    title->setStyleSheet("color:#164f99;background:#e7f1ff;padding:13px;border-radius:8px");
+    layout->addWidget(title);
+    QPointer<QTextBrowser> view = new QTextBrowser(dialog);
+    view->setStyleSheet("background:white;border:1px solid #dae6f7;border-radius:8px;padding:12px");
+    layout->addWidget(view, 1);
+    auto closeButton = new QPushButton("关闭", dialog);
+    closeButton->setMinimumWidth(96);
+    connect(closeButton, &QPushButton::clicked, dialog, &QDialog::accept);
+    layout->addWidget(closeButton, 0, Qt::AlignRight);
+    dialog->open();
+    auto id = n["orderId"].toString();
+    QString prefix;
+    if (n["type"] == "ticket.closed") {
+      auto payload = n["payload"].toObject();
+      auto key = payload["id"].toVariant().toString();
+      QString html = display::heading("工单 " + key + (payload["accepted"].toBool() ? " · 已通过" : " · 已驳回"));
+      for (auto v : ticketRows) {
+        auto t = v.toObject();
+        if (t["id"].toString() != key) continue;
+        bool repair = t["kind"] == "report";
+        html += display::table({{"类型", "关联对象", "情况说明"},
+            {repair ? "车辆报修" : "扣分申诉",
+             repair ? cartLabel(t["ref"].toInt()) : "预约单 " + QString::number(t["ref"].toInt()),
+             t["text"].toString()}});
+        if (!repair) id = QString::number(t["ref"].toInt());
+        break;
+      }
+      prefix = html;
+      view->setHtml(html);
+      if (!id.toULongLong()) return;
+    } else {
+      view->setPlainText("正在读取预约详情…");
+    }
+    api("/orders/" + id, {}, [=](O order) {
+      if (view) view->setHtml(prefix + orderHtml(id, order));
+    }, "GET", [=](O failure) {
+      if (view) view->setHtml(prefix + display::heading("暂时无法查看预约详情") +
+          failure["error"].toString("请检查连接后重新打开通知。").toHtmlEscaped());
+    });
+  }
+
+  void selectOrder(const QString &id) {
+    if (selected == id) return;
+    selected = id;
+    message->clear();
+    detail->clear();
+    scrollToChat.clear();
   }
   void showDetail() {
     if (selected.isEmpty())
@@ -573,25 +1143,12 @@ class Desk : public QWidget {
         [=](O r) {
           if (selected != id)
             return;
-          QStringList lines;
-          lines << QString("订单 #%1   %2   车号 %3   版本 %4")
-                       .arg(id, r["state"].toString())
-                       .arg(r["cartId"].toInt())
-                       .arg(r["revision"].toInt());
-          lines << "集合说明  " + r["note"].toString()
-                << "取车截止 UTC  " + r["pickupUTC"].toString();
-          if (r["position"].toInt())
-            lines << "排位 " + QString::number(r["position"].toInt()) + "  " +
-                         r["skipReason"].toString();
-          if (r["state"] == "confirming")
-            lines << "确认截止 UTC  " + r["confirmUTC"].toString();
-          for (auto k : {"members", "messages", "timeline"}) {
-            lines << QStringList{"成员编号", "消息", "事件记录"}
-                    [QStringList{"members", "messages", "timeline"}.indexOf(k)];
-            for (auto x : r[k].toArray())
-              lines << x.toString();
-          }
-          detail->setPlainText(lines.join("\n"));
+          auto bar=detail->verticalScrollBar();
+          int old=bar->value();
+          bool bottom=bar->maximum()>0 && old==bar->maximum();
+          detail->setHtml(orderHtml(id, r));
+          bar->setValue(bottom || scrollToChat==id ? bar->maximum() : old);
+          scrollToChat.clear();
         },
         "GET");
   }
@@ -634,7 +1191,7 @@ public:
     QUrl url(base);
     if (url.scheme() != "https" && url.host() != "127.0.0.1")
       base = "http://127.0.0.1:8080/api/v1";
-    setWindowTitle("MoveRelay 搬搭子 · 校园搬运互助与推车调度平台");
+    setWindowTitle("MoveRelay 搬搭子 · 校园搬运互助与调度平台");
     setObjectName("app");
     setStyleSheet(ui::theme);
     resize(1200, 820);
@@ -669,8 +1226,20 @@ public:
     top->addWidget(brandMark);
     top->setSpacing(8);
     top->addWidget(new QLabel(
-        "<b style='font-size:22px;color:#275dda'>MoveRelay</b>　校园服务"));
-    summary = new QLabel;
+        "<b style='font-size:22px;color:#275dda'>MoveRelay 校园服务</b>"));
+    summary = new QPushButton;
+    summary->setCursor(Qt::PointingHandCursor);
+    summary->setStyleSheet(
+        "QPushButton{background:transparent;color:#31588a;border:none;padding:"
+        "6px 12px;}QPushButton:hover{background:#deeaff;color:#174abd;}");
+    connect(summary, &QPushButton::clicked, this, [this] {
+      QMessageBox::information(
+          this, "信用积分与车队",
+          "信用积分记录履约情况。归还车辆加 2 分，完成助搬加 5 分，逾期未取扣 "
+          "2 "
+          "分。可在报修与申诉中申请复核。\n\n车辆总数包含维修和停用车辆。请在用"
+          "车时刻表查看指定日期的空闲情况。");
+    });
     summary->setObjectName("serviceSummary");
     top->addWidget(summary);
     top->addStretch();
@@ -700,7 +1269,7 @@ public:
     auto heading = new QLabel("欢迎使用搬搭子");
     heading->setStyleSheet("font-size:30px;font-weight:bold;color:#10294c");
     fields->addWidget(heading);
-    auto intro = new QLabel("预约推车，找到帮手，把车交给下一位同学。");
+    auto intro = new QLabel("预约车辆，找到帮手，把车交给下一位同学。");
     intro->setStyleSheet("color:#516782;font-size:15px");
     intro->setWordWrap(true);
     fields->addWidget(intro);
@@ -717,8 +1286,10 @@ public:
       w->setMinimumHeight(38);
     }
     auto role = new ui::Select;
-    role->addItem("注册身份 · 学生");
-    role->addItem("注册身份 · 志愿者");
+    role->addItem("身份：学生","student");
+    role->addItem("身份：志愿者","volunteer");
+    role->addItem("身份：教师","teacher");
+    role->addItem("身份：校内其他人员","staff");
     fields->addWidget(role);
     auto sign = [=](bool reg) {
       if (!canSignIn())
@@ -740,8 +1311,8 @@ public:
           password->setFocus();
           return feedback(invalidPassword, true);
         }
-        credentials["role"] = role->currentIndex() ? "volunteer" : "student";
       }
+      credentials["role"] = role->currentData().toString();
       login->setText(account);
       api(reg ? "/users" : "/sessions", credentials,
           [=](O r) {
@@ -751,6 +1322,7 @@ public:
               return;
             }
             token = r["token"].toString();
+            accountName = r["loginName"].toString(account);
             if (token.isEmpty())
               return;
             password->clear();
@@ -839,56 +1411,93 @@ public:
       }
       return col;
     };
-    auto reserve = page("路线与预约");
+    QHBoxLayout *campusHead = nullptr;
+    auto reserve = page("路线与预约", &campusHead);
+    reserve->setSpacing(6);
+    auto school = new ui::Select;
+    school->addItems({"东北大学（浑南校区）", "其他（待补充）"});
+    campusHead->insertWidget(1, school);
+    campusHead->setStretch(0, 0);
+    routeSummary = new RouteCaption;
+    routeSummary->setWordWrap(true);
+    routeSummary->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    campusHead->addWidget(routeSummary, 1);
     map = new Campus;
     reserve->addWidget(map, 1);
-    auto routes = row(reserve);
+    auto grid = new QGridLayout;
+    reserve->addLayout(grid);
+    grid->setHorizontalSpacing(6);
+    grid->setVerticalSpacing(7);
+    int routes=0, line=1;
     src = new ui::Select;
     dst = new ui::Select;
-    src->addItems(places());
-    dst->addItems(places());
-    dst->setCurrentIndex(1);
-    auto choiceField = [](QHBoxLayout *layout, QWidget *widget, QString name) {
-      auto col = new QVBoxLayout;
-      col->setSpacing(5);
-      auto caption = new QLabel(name);
-      caption->setObjectName("hint");
-      col->addWidget(caption);
-      col->addWidget(widget);
-      layout->addLayout(col, 1);
+    dst->addItem("请选择终点",-1);
+    static_cast<QStandardItemModel*>(dst->model())->item(0)->setEnabled(false);
+    for (int i = 0; i < places().size(); ++i)
+      if (i == 0 || i >= 4) {
+        src->addItem(places()[i], i);
+        dst->addItem(places()[i], i);
+      }
+    dst->setCurrentIndex(dst->findData(13));
+    int indexes[2]={0,0};
+    auto choiceField = [&](int rowIndex, QWidget *widget, QString name) {
+      int col = indexes[rowIndex]++ * 2;
+      auto caption = new QLabel(name + "：");
+      caption->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+      grid->addWidget(caption,rowIndex,col);
+      widget->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+      widget->setMinimumWidth(96);
+      widget->setStyleSheet("QComboBox{padding:8px 1px 8px 6px;} QComboBox::drop-down{width:23px;}");
+      grid->setColumnStretch(col+1,1);
+      grid->addWidget(widget,rowIndex,col+1,1,col==6 && !rowIndex ? 2 : 1);
     };
-    routes->setSpacing(12);
     choiceField(routes, src, "出发地");
 
     choiceField(routes, dst, "目的地");
-    auto avoid = new QCheckBox("避开台阶");
-    avoid->setChecked(true);
-    avoid->setMinimumWidth(155);
-    avoid->setMinimumHeight(40);
-    routes->addWidget(avoid, 0, Qt::AlignBottom);
-    connect(avoid, &QCheckBox::toggled, this, [this](bool b) {
-      map->avoid = b;
-      map->update();
-      render();
-    });
-    map->changed = [this](int a, int b) {
-      src->setCurrentIndex(a);
-      dst->setCurrentIndex(b);
+    map->picked = [this](int id) {
+      if (map->choosingEnd()) {
+        dst->setCurrentIndex(dst->findData(id));
+        return;
+      }
+      // Clear the previous destination atomically, including repeated starts.
+      {
+        QSignalBlocker origin(src), destination(dst);
+        src->setCurrentIndex(src->findData(id));
+        dst->setCurrentIndex(0);
+      }
+      updateRoute();
+      promptDestination("起点已选，请点击站点选择终点");
     };
-    auto line = row(reserve);
+    for (auto box : {src, dst})
+      connect(box, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+              [this] {
+                if (src->currentData() == dst->currentData()) {
+                  QSignalBlocker block(dst);
+                  dst->setCurrentIndex(0);
+                  promptDestination("起点和终点不能相同，请重新选择终点");
+                }
+                updateRoute();
+              });
+
     vehicle = new ui::Select;
-    for (int i = 0; i <= 3; i++)
-      vehicle->addItem(cartName(i));
-    vehicle->setToolTip(
-        "优先分配所选车型，若无空闲会自动改派。候补转正时自动选车。");
-    line->setSpacing(10);
-    choiceField(line, vehicle, "优先车型");
+    timeType = new ui::Select;
+    number = new ui::Select;
+    timeNumber = new ui::Select;
+    for (int i : QList<int>{0} + vehicleTypes) {
+      vehicle->addItem(cartName(i), i);
+      timeType->addItem(i ? cartName(i) : "全部车型", i);
+    }
+    vehicle->setToolTip("自动选车只分配人力推车。指定车型或车号后不会自动换型，"
+                        "满额时请另选时间。");
+
+    choiceField(routes, vehicle, "车型");
+    choiceField(routes, number, "车号");
     slot = new ui::Select;
     duration = new ui::Select;
     people = new ui::Select;
     alt = new ui::Select;
-    alt->addItem("不接受替代");
-    for (int i = 0; i < 20; i++) {
+    alt->addItem("不替代");
+    for (int i = 0; i < daySlots; i++) {
       slot->addItem(timeAt(i));
       alt->addItem("备选 " + timeAt(i));
     }
@@ -902,32 +1511,47 @@ public:
     choiceField(line, people, "助搬人数");
     choiceField(line, alt, "备选时段");
     confirm = new QCheckBox("补位后限时确认");
-    confirm->setMinimumWidth(155);
+    confirm->setMinimumWidth(128);
     confirm->setMinimumHeight(40);
-    line->addWidget(confirm, 0, Qt::AlignBottom);
+    grid->addWidget(confirm,1,8,Qt::AlignRight);
     note = new QLineEdit;
     note->setPlaceholderText("楼栋与集合说明，仅订单成员及管理员可查");
     note->setMaxLength(160);
     note->setMinimumHeight(34);
-    reserve->addWidget(note);
-    suggestion = new QLabel;
-    suggestion->setWordWrap(true);
-    suggestion->setStyleSheet("color:#244e82;font-size:14px;padding:4px 0");
-    auto submit = row(reserve);
+    suggestion = new QLabel(this);
+    suggestion->hide();
+    auto submit = new QHBoxLayout;
+    grid->addLayout(submit,2,1,1,8);
     submit->setSpacing(10);
-    submit->addWidget(suggestion, 1, Qt::AlignVCenter);
-    btn(submit, "推荐偏好", [this] {
-      waitingCost = QInputDialog::getInt(this, "推荐权重", "每分钟等待成本",
-                                         waitingCost, 0, 50);
-      relayBonus = QInputDialog::getInt(this, "推荐权重", "接力奖励",
-                                        relayBonus, 0, 500);
+    grid->addWidget(new QLabel("备注："),2,0,Qt::AlignRight);
+    submit->addWidget(note, 1);
+    bookButton = btn(submit, "提交预约", [this] { action("", form()); });
+    bookButton->setObjectName("primary");
+    updateRoute();
+    connect(school, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [=](int i) {
+              map->blank = i != 0;
+              updateRoute();
+              for (auto box :
+                   {src, dst, vehicle, number, slot, duration, people, alt})
+                box->setEnabled(!i);
+              note->setEnabled(!i);
+              confirm->setEnabled(!i);
+            });
+    QHBoxLayout *orderHead=nullptr;
+    auto list = page("我的预约",&orderHead);
+    auto ordersTitle = static_cast<QLabel *>(orderHead->itemAt(0)->widget());
+    orderHead->setStretch(0,0);
+    orderDay=new ui::Select;
+    orderDay->setAccessibleName("预约日期");
+    orderDay->addItem("全部预约",QString());
+    orderDay->setMinimumWidth(168);
+    orderHead->addWidget(orderDay);
+    orderHead->addStretch();
+    connect(orderDay,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this] {
       render();
+      if(!selected.isEmpty() && !filter->currentIndex()) showDetail();
     });
-    btn(submit, "提交预约", [this] {
-      action("", form());
-    })->setObjectName("primary");
-    auto list = page("我的预约");
-    auto ordersTitle = static_cast<QLabel *>(list->itemAt(0)->widget());
     filter = new ui::Select;
     filter->setParent(panel);
     auto marketplace = btn(nav, "互助广场", [=] {
@@ -946,7 +1570,8 @@ public:
     filter->addItems({"我的预约 · 含已加入的助搬", "互助广场 · 可加入的订单"});
     filter->hide();
     connect(filter, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            ordersTitle, [ordersTitle](int i) {
+            ordersTitle, [this,ordersTitle](int i) {
+              orderDay->setVisible(!i);
               ordersTitle->setText(i ? "互助广场" : "我的预约");
             });
     guide = new QLabel;
@@ -979,34 +1604,35 @@ public:
                   QString::number(shown.at(i.row()).toObject()["id"].toInt());
               if (id == selected)
                 return;
-              message->clear();
-              selected = id;
-              detail->clear();
+              selectOrder(id);
               adapt();
             });
+    connect(myOrders, &QPushButton::clicked, this, [this] {
+      if (!selected.isEmpty())
+        showDetail();
+    });
     connect(orders, &QListView::clicked, this, [this](QModelIndex i) {
-      selected = QString::number(shown.at(i.row()).toObject()["id"].toInt());
+      selectOrder(QString::number(shown.at(i.row()).toObject()["id"].toInt()));
       detail->clear();
       adapt();
       if (!filter->currentIndex())
         showDetail();
     });
     auto controls = row(list);
-    controls->addStretch();
-    for (auto pair : QStringList{
-             "确认补位/confirm", "取车/pickup", "归还/return",
-             "核实原地交接/handoff", "取消预约或退出候补/cancel",
-             "我来帮忙/helpers", "撤销助搬/withdraw", "发布助搬/recruit"})
+    controls->setSpacing(6);
+    for (auto pair : QStringList{"确认补位/confirm", "取车/pickup",
+                                 "归还/return", "核实原地交接/handoff",
+                                 "取消预约/cancel", "我来帮忙/helpers",
+                                 "撤销助搬/withdraw", "发布助搬/recruit"})
       choices[pair.section('/', 1)] =
           btn(controls, pair.section('/', 0, 0),
               [=] { action("/" + pair.section('/', 1)); });
-    auto verify = row(list);
-    verify->addStretch();
+    auto verify = controls;
     choices["pass"] = btn(verify, "生成取还码", [this] {
       if (selected.isEmpty())
         return feedback("请先选择本人订单");
       api("/orders/" + selected + "/pass", {}, [this](O r) {
-        QMessageBox::information(this, "两分钟有效", r["code"].toString());
+        showPass(r);
       });
     });
     for (QString op : QStringList{"pickup", "return"})
@@ -1016,29 +1642,41 @@ public:
             if (!code.isEmpty())
               action("/" + op, {{"code", code}});
           });
-    auto tools = row(list);
-    tools->addStretch();
+    auto tools = controls;
     choices["leave"] =
         btn(tools, "退出助搬", [this] { action("/helpers", {}, "DELETE"); });
-    choices["move"] = btn(tools, "按预约页表单改期", [this] {
-      if (QMessageBox::question(this, "改期",
-                                "使用路线与预约页当前设置改期？") ==
-          QMessageBox::Yes)
-        action("/reschedule", form());
+    choices["move"] = btn(tools, "改期", [this] {
+      const QString id=selected;
+      if(!id.isEmpty()) api("/orders/"+id,{},[this,id](O r){
+        if(selected==id) editBooking(id,r);
+      },"GET");
     });
     choices["rate"] = btn(tools, "互评", [this] {
-      bool ok = false;
-      int id = QInputDialog::getInt(this, "互评", "对方成员编号", 1, 1, INT_MAX,
-                                    1, &ok);
-      if (!ok)
-        return;
-      int n = QInputDialog::getInt(this, "互评", "评分", 5, 1, 5, 1, &ok);
-      if (!ok)
-        return;
-      action("/rate", {{"stars", n}, {"target", id}});
+      const auto id=selected;
+      if(id.isEmpty()) return;
+      api("/orders/"+id,{},[this,id](O r){
+        if(id!=selected) return;
+        ui::Select member;
+        const A names=r.value("memberNames").toArray(), ids=r.value("members").toArray();
+        for(int i=0;i<qMin(names.size(),ids.size());++i)
+          if(ids.at(i).toString()!=who) member.addItem(identity(names.at(i).toString(),r.value("memberRoles").toArray().at(i).toString()),ids.at(i).toString().toInt());
+        if(!member.count()) return feedback("该单没有其他可评价的成员");
+        QSpinBox stars;
+        stars.setRange(1,5);
+        stars.setValue(5);
+        if(display::acceptForm(this,"成员互评",{{"成员",&member},{"满意度（1–5）",&stars}}) && id==selected)
+          action("/rate",{{"stars",stars.value()},{"target",member.currentData().toInt()}});
+      },"GET");
     });
     refreshDetail = btn(tools, "刷新详情", [this] { showDetail(); });
+    controls->insertStretch(8);
+    for (auto name : {"pickup", "return", "confirm", "helpers"})
+      choices[name]->setObjectName("primary");
+    choices["cancel"]->setStyleSheet(
+        "QPushButton{color:#b03145;background:#ffebef;border:none;} "
+        "QPushButton:hover{background:#ffdce4;}");
     detail = new QTextBrowser;
+    detail->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     detail->setPlaceholderText(
         "点击订单或刷新详情，查看取车时间、助搬成员与留言。");
     list->addWidget(detail);
@@ -1051,44 +1689,64 @@ public:
     });
     QHBoxLayout *notificationsActions = nullptr;
     auto notifications = page("通知中心", &notificationsActions);
-    inbox = new QTextBrowser;
+    auto noticeButton=group->buttons().last();
+    unreadBadge=new QLabel(noticeButton);
+    unreadBadge->setAttribute(Qt::WA_TransparentForMouseEvents);
+    unreadBadge->setStyleSheet("color:#ff6262;background:transparent;border:none;font-weight:bold;font-size:14px;padding:0;");
+    auto badgeLayout=new QHBoxLayout(noticeButton);
+    badgeLayout->setContentsMargins(0,0,5,0);
+    badgeLayout->addSpacing(99);
+    badgeLayout->setSpacing(0);
+    badgeLayout->addWidget(unreadBadge,0,Qt::AlignVCenter);
+    badgeLayout->addStretch();
+    showUnread(0);
+    inbox = new QListWidget;
+    inbox->setWordWrap(true);
+    inbox->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    inbox->setSpacing(3);
+    inbox->setFrameShape(QFrame::NoFrame);
+    inbox->setCursor(Qt::PointingHandCursor);
+    inbox->setStyleSheet(
+        "QListWidget{background:white;outline:none;}QListWidget::item{padding:"
+        "15px;color:#214474;background:#edf5ff;border-radius:7px;}QListWidget::"
+        "item:hover{background:#e0edff;}QListWidget::item:selected{background:#"
+        "cbdfff;color:#123d86;}");
     notifications->addWidget(inbox);
     marker = new QLabel;
     marker->setVisible(false);
     notifications->addWidget(marker);
-    auto reload = [=] {
-      marker->clear();
-      inbox->setPlaceholderText("正在读取通知…");
-      api(
-          "/notifications", {},
-          [=](O r) {
-            QStringList lines;
-            for (auto v : r["notifications"].toArray()) {
-              O n = v.toObject();
-              if (lines.empty())
-                marker->setText(n["id"].toString());
-              lines << (n["read"].toBool() ? "已读  " : "未读  ") +
-                           n["createdAt"].toString() + "    #" +
-                           n["orderId"].toString() + "    " +
-                           n["type"].toString();
-            }
-            inbox->setPlainText(lines.empty() ? "暂无通知" : lines.join("\n"));
-          },
-          "GET");
-    };
+    auto more=btn(notificationsActions,"加载更早通知",[this]{loadNotices(false);});
+    moreNotices=more;
+    more->hide();
+    auto reload = [this] { loadNotices(true); };
+
+    connect(inbox, &QListWidget::itemClicked, this, [=](QListWidgetItem *item) {
+      pickedNotice = item->data(Qt::UserRole).toString();
+      if (pickedNotice.isEmpty()) return;
+      openNotice(item->data(Qt::UserRole + 2).value<O>(), item->text().mid(4).trimmed());
+      if (!item->data(Qt::UserRole + 1).toBool())
+        api("/orders/" + pickedNotice + "/read", {{"single", true}},
+            [=](O) { reload(); });
+    });
     btn(notificationsActions, "更新通知", reload);
     btn(notificationsActions, "全部已读", [=] {
       if (marker->text().isEmpty())
         return feedback("暂无可标记的通知");
-      api("/orders/" + marker->text() + "/read", {}, [=](O) { reload(); });
+      api("/orders/" + marker->text() + "/read", {}, [=](O) {
+        feedback("全部通知已读");
+        reload();
+      });
     });
     connect(pages, &QStackedWidget::currentChanged, this, [=](int i) {
+      if (auto hint = findChild<QLabel *>("toast"))
+        hint->hide();
       if (i == 2 && !token.isEmpty())
         reload();
     });
     QHBoxLayout *fleetPageActions = nullptr;
     auto fleetPage = page("车辆与统计", &fleetPageActions);
     stats = new QTextBrowser;
+    stats->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     fleetPage->addWidget(stats);
     btn(fleetPageActions, "导出当日脱敏 CSV", [this] {
       auto path = QFileDialog::getSaveFileName(this, "导出", "schedule.csv",
@@ -1115,51 +1773,89 @@ public:
       feedback(file.commit() ? "已导出" : "写入失败");
     });
     admin = btn(fleetPageActions, "管理员 · 变更车辆状态", [this] {
-      int id = QInputDialog::getInt(this, "车辆管理", "车号", 1, 1);
-      auto state = QInputDialog::getItem(
-          this, "状态", "选择状态",
-          {"available", "inspection", "repair", "disabled"}, 0, false);
-      if (!state.isEmpty())
-        api("/orders/" + QString::number(id) + "/device", {{"status", state}},
+      ui::Select car, state;
+      for (auto v : fleet) {
+        int id = v.toArray()[0].toInt();
+        car.addItem(cartLabel(id), id);
+      }
+      for (QString code :
+           QStringList{"available", "inspection", "repair", "disabled"})
+        state.addItem(display::state(code), code);
+      if (car.count() &&
+          display::acceptForm(this, "车辆管理",
+                              {{"车辆", &car}, {"更新状态", &state}}))
+        api("/orders/" + car.currentData().toString() + "/device",
+            {{"status", state.currentData().toString()}},
             [this](O) { refresh(); });
     });
     QHBoxLayout *repairsActions = nullptr;
     auto repairs = page("报修与申诉", &repairsActions);
-    tickets = new QPlainTextEdit;
-    tickets->setReadOnly(true);
+    tickets = new QTextBrowser;
     repairs->addWidget(tickets);
-
     for (QString op : QStringList{"report", "appeal"})
       btn(repairsActions, op == "report" ? "车辆报修" : "扣分申诉", [this, op] {
-        bool ok = false;
-        int id = QInputDialog::getInt(this, "提交工单",
-                                      op == "report" ? "车号" : "逾期订单号", 1,
-                                      1, INT_MAX, 1, &ok);
-        if (!ok)
+        bool report = op == "report";
+        ui::Select ref;
+        if (report) {
+          for (auto v : fleet) {
+            int id = v.toArray()[0].toInt();
+            ref.addItem(cartLabel(id), id);
+          }
+        } else
+          for (auto x : appealable)
+            ref.addItem("预约单 " + x.toString() + " · 逾期未取（扣 2 分）",
+                        x.toString());
+        if (!ref.count())
+          return feedback(
+              report
+                  ? "暂无车辆"
+                  : "暂无可申诉的逾期扣分。审核中或已通过的记录无需重复提交。",
+              true);
+        QLineEdit reason;
+        reason.setMaxLength(240);
+        reason.setPlaceholderText(report ? "请说明故障和位置"
+                                         : "请说明未按时取车的原因");
+        if (!display::acceptForm(
+                this, report ? "车辆报修" : "扣分申诉",
+                {{report ? "报修车辆" : "扣分记录", &ref},
+                 {"情况说明", &reason}},
+                "提交后由平台管理员审核，结果将在通知中心显示。"))
           return;
-        auto reason = QInputDialog::getText(this, "工单", "情况说明");
-        if (!reason.trimmed().isEmpty())
-          api("/orders/" + QString::number(id) + "/" + op,
-              {{"message", reason}}, [this](O) { refresh(); });
+        if (reason.text().trimmed().isEmpty())
+          return feedback("请填写情况说明", true);
+        api("/orders/" + ref.currentData().toString() + "/" + op,
+            {{"message", reason.text().trimmed()}}, [this](O) { refresh(); });
       });
     resolve = btn(repairsActions, "处理工单", [this] {
-      bool ok = false;
-      int id =
-          QInputDialog::getInt(this, "处理", "工单号", 1, 1, INT_MAX, 1, &ok);
-      if (!ok)
-        return;
-      auto choice =
-          QInputDialog::getItem(this, "处理结果", "通过扣分申诉将自动冲正",
-                                {"通过", "驳回"}, 0, false, &ok);
-      if (ok)
-        api("/orders/" + QString::number(id) + "/resolve",
-            {{"status", choice == "通过" ? "accepted" : "rejected"}},
+      ui::Select ref, decision;
+      for (auto v : ticketRows) {
+        auto t = v.toObject();
+        if (t["state"] == "open")
+          ref.addItem("工单 " + t["id"].toString() + " · " +
+                          t["text"].toString().left(15),
+                      t["id"].toString());
+      }
+      if (!ref.count())
+        return feedback("没有待处理工单");
+      decision.addItems({"通过", "驳回"});
+      if (display::acceptForm(
+              this, "处理工单", {{"待审核", &ref}, {"处理结果", &decision}},
+              "通过申诉将自动退回扣分。车辆维修状态请在车辆与统计中设置。"))
+        api("/orders/" + ref.currentData().toString() + "/resolve",
+            {{"status", decision.currentIndex() ? "rejected" : "accepted"}},
             [this](O) { refresh(); });
     });
     auto timetable = page("用车时刻表");
-    timetable->addWidget(
-        new QLabel("选择时段可带入预约页，车辆按实际库存分配。"));
-    schedule = new QTableWidget(20, 0);
+    auto filters = row(timetable);
+    filters->addWidget(new QLabel("车型："));
+    timeType->setFixedWidth(154);
+    filters->addWidget(timeType);
+    filters->addWidget(new QLabel("车号："));
+    timeNumber->setFixedWidth(214);
+    filters->addWidget(timeNumber);
+    filters->addStretch();
+    schedule = new QTableWidget(daySlots, 0);
+    schedule->horizontalHeader()->setMinimumSectionSize(165);
     schedule->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     schedule->verticalHeader()->setDefaultSectionSize(36);
     schedule->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1169,20 +1865,17 @@ public:
         "24446b;}");
     schedule->setShowGrid(false);
     schedule->setSelectionMode(QAbstractItemView::NoSelection);
-    for (int i = 0; i < 20; i++)
-      schedule->setVerticalHeaderItem(i, new QTableWidgetItem(timeAt(i)));
+    for (int i = 0; i < daySlots; i++)
+      schedule->setVerticalHeaderItem(i, new QTableWidgetItem(timeAt(i)+"–"+timeAt(i+1)));
     timetable->addWidget(schedule, 1);
     connect(schedule, &QTableWidget::cellClicked, this, [=](int r, int col) {
       auto cell = schedule->item(r, col);
       if (!cell || !(cell->flags() & Qt::ItemIsEnabled))
         return;
-      // Changing the slot rebuilds the table and invalidates cell.
-      const int preferred = cell->data(Qt::UserRole).toInt();
-      slot->setCurrentIndex(r);
-      vehicle->setCurrentIndex(preferred);
-      duration->setCurrentIndex(0);
-      firstPage->click();
-      feedback("已选 " + timeAt(r) + "，请确认路线与时长后提交");
+      ux::toast(this,
+                schedule->horizontalHeaderItem(col)->text() + "　" + timeAt(r) +
+                    "–" + timeAt(r + 1) + "　" + cell->text(),
+                true);
     });
     nav->addStretch();
     assistant = new Companion(
@@ -1206,7 +1899,7 @@ public:
                 if(records.size()==5)break;
               }
               assistant->inventoryReply(stamp,records.isEmpty()?"没有匹配的个人订单，可在「我的预约」核对。":
-                "已查询「我的预约」，最多展示五条。\n"+records.join("\n"));
+                "已查询「我的预约」，最多展示五条。\n"+records.join("\n"),{},O{{"orders",true},{"id",id}});
             };
             api("/dashboard",{},cb,"GET",cb);return QString("正在查询订单进度…");
           }
@@ -1216,11 +1909,12 @@ public:
                 QDate::fromString(query["date"].toString(), Qt::ISODate);
             if (!when.isValid() || when < QDate::currentDate() ||
                 when > QDate::currentDate().addDays(7) ||
-                query["begin"].toInt() < 0 || query["end"].toInt() > 20)
+                query["begin"].toInt() < 0 || query["end"].toInt() > daySlots)
               return QString(
-                  "请选择今天至七天后，08:00 至 18:00，按半小时预约 30 至 120 分钟。");
+                  "请选择今天至七天后，08:00 至 22:00，按半小时预约 30 至 180 分钟。");
             struct Batch {
               QMap<QString,A> dates;
+              QMap<QString,QString> sources;
               A jobs;
               int remaining=0;
               bool failed=false;
@@ -1239,9 +1933,16 @@ public:
                 return;
               }
               if(day.isEmpty())batch->jobs=rows.toArray();
-              else batch->dates.insert(day,rows.toArray());
+              else {
+                batch->dates.insert(day,rows.toArray());
+                batch->sources[day]=day+" · "+payload.value("inventorySource").toString("来源未标记")+
+                    " · 库存版本 "+payload.value("revision").toString()+" · "+QString::number(rows.toArray().size())+" 辆";
+              }
               if(--batch->remaining)return;
-              assistant->inventoryReply(stamp,availability::describe(query,batch->dates,batch->jobs));
+              auto traced=query;
+              traced["sources"]=QStringList(batch->sources.values()).join("\n");
+              assistant->inventoryReply(stamp,availability::describe(query,batch->dates,batch->jobs),
+                                        batch->dates.value(query.value("date").toString()),traced,batch->jobs);
             };
             for(int offset=0;offset<days;++offset){
               auto day=when.addDays(offset).toString(Qt::ISODate);
@@ -1258,7 +1959,8 @@ public:
             for(auto b:group->buttons()){
               if(!v.contains(b->text()))continue;
               if(!arg.isEmpty()&&(v.contains("预约")||v.contains("广场")||v.contains("时刻表"))){
-                int index=date->findData(arg);if(index>=0)date->setCurrentIndex(index);
+                auto target=v.contains("我的预约")?orderDay:date;
+                int index=target->findData(arg);if(index>=0)target->setCurrentIndex(index);
               }
               b->click();
               if(v.contains("我的预约")||v.contains("广场"))filter->setCurrentIndex(v.contains("广场")?1:0);
@@ -1273,26 +1975,43 @@ public:
             int index=date->findData(body["date"].toString());
             if(index<0)return QString("日期已不可用，请重新指定预约时间。");
             int stamp=assistant->epoch();
-            api("/orders",body,[this,index,stamp](O r){
+            api("/orders",body,[this,index,stamp,body](O r){
               bool waiting=r.value("state")=="waitlisted";
               QString id=r.value("orderId").toVariant().toString();
               QString text=waiting?"已加入候补，尚未分配车辆。":"预约成功。";
               if(id.isEmpty())text="提交结果待核对。";
-              else text+="　订单 #"+id;
+              else
+                text += "　预约单 " + id;
               text+="\n• 进入「我的预约」查看订单及助搬进度。";
               if(stamp==assistant->epoch()){
-                date->setCurrentIndex(index);selected=id;
+                date->setCurrentIndex(index);orderDay->setCurrentIndex(0);selectOrder(id);
               }
-              assistant->submitted(stamp,text);refresh();
+              assistant->submitted(stamp,text,body,r);refresh();
             },"POST",[this,stamp](O error){
               assistant->submitted(stamp,error.value("error").toString("提交结果未确认，请先核对「我的预约」，避免重复提交。"));
               refresh();
             });
             return QString("正在提交预约");
           }
-          return agentRoute(
+          if(v=="改期") {
+            const auto key=QString::number(id);
+            for(auto x:jobs) {
+              auto j=x.toObject();
+              if(j.value("id")!=id || !j.value("mine").toBool()) continue;
+              if(j.value("state")!="预约" && j.value("state")!="候补") return QString("该预约当前不能改期");
+              api("/orders/"+key,{},[this,key](O r){editBooking(key,r);},"GET");
+              return QString("请在改期窗口中核对原预约，修改后点击确定。");
+            }
+            return QString("未找到本人可改期的预约");
+          }
+          if (v == "预约" && !map->ready())
+            return routeSummary->text();
+          bool cancelled=false;
+          const int stamp=assistant->epoch();
+          auto result=agentRoute(
               v, id, arg, ok, jobs, form(), true,
-              [this](QString op, int n, O body) {
+              [this,stamp,v,&cancelled](QString op, int n, O body) {
+                if (op=="help" && !helperForm(body,QString::number(n))) {cancelled=true;return;}
                 QString suffix = QHash<QString, QString>{{"help", "helpers"},
                                                          {"leave", "helpers"},
                                                          {"start", "pickup"},
@@ -1303,17 +2022,20 @@ public:
                                                   "/" + suffix;
                 api(
                     path, body,
-                    [this, op](O r) {
+                    [this, op, stamp, v, n](O r) {
+                      assistant->submitted(stamp,v+"成功"+(n?QString(" · 编号 %1").arg(n):QString()));
                       if (op == "pass")
-                        QMessageBox::information(this, "两分钟有效",
-                                                 r["code"].toString());
+                        showPass(r);
                       else if (r.contains("orderId"))
-                        feedback("服务已处理 #" + r["orderId"].toString() +
-                                 " · " + r["state"].toString());
+                        feedback("预约单 " + r["orderId"].toString() +
+                                 " · " + display::state(r["state"].toString()));
                       refresh();
                     },
-                    op == "leave" ? "DELETE" : "POST");
+                    op == "leave" ? "DELETE" : "POST",[this,stamp,v](O r){
+                      assistant->submitted(stamp,v+"未确认。"+r.value("error").toString("请刷新并核对记录。"));
+                    });
               });
+          return cancelled ? QString("已取消助搬，没有提交联系方式。") : result;
         });
     btn(nav, "刷新", [this] {
       if (pending)
@@ -1333,12 +2055,10 @@ public:
           },
           "DELETE");
     });
-    for (auto box : {src, dst, slot, duration, date, filter, vehicle})
+    for (auto box : {slot, duration, date, filter, vehicle, number,
+                     timeType, timeNumber})
       connect(box, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
               [this] {
-                map->a = src->currentIndex();
-                map->b = dst->currentIndex();
-                map->update();
                 render();
               });
     for (auto b : side->findChildren<QPushButton *>())
@@ -1348,7 +2068,8 @@ public:
     // buttons keep the widths of their respective panels.
     for (auto action : pages->findChildren<QPushButton *>()) {
       action->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-      action->setMinimumWidth(action == sendMessage ? 74 : 104);
+      action->setMinimumWidth(
+          action->parentWidget() == detail->parentWidget() ? 68 : 104);
       action->setCursor(Qt::PointingHandCursor);
     }
     ux::polish(this);
@@ -1385,22 +2106,89 @@ public:
       login->setText(qEnvironmentVariable("MOVERELAY_UI_TEST_USER"));
       password->setText(qEnvironmentVariable("MOVERELAY_UI_TEST_PASSWORD"));
       QTimer::singleShot(100, this, [=] { sign(false); });
-      QTimer::singleShot(3500, this, [this, group] {
+      QTimer::singleShot(3500, this, [this, group, school] {
         int result =
-            token.isEmpty() || fleet.size() != 3 || !grab().save("account.png");
+            token.isEmpty() || fleet.isEmpty() || !grab().save("account.png");
         group->buttons().last()->click();
-        result |= !schedule->isVisible() || schedule->columnCount() != 3 ||
+        result |= !schedule->isVisible() ||
+                  schedule->columnCount() != fleet.size() ||
                   !schedule->item(0, 0) || !grab().save("schedule.png");
         if (result || !schedule->item(4, 0)) {
           QCoreApplication::exit(1);
           return;
         }
-        const int expected = schedule->item(4, 0)->data(Qt::UserRole).toInt();
+        int before = slot->currentIndex(), pageIndex = pages->currentIndex();
         schedule->cellClicked(4, 0);
-        result |= vehicle->currentIndex() != expected ||
-                  pages->currentIndex() != 0 || slot->currentIndex() != 4;
+        result |= pages->currentIndex() != pageIndex ||
+                  slot->currentIndex() != before;
+        for (int i = 0; i < places().size(); ++i)
+          if (i == 0 || i >= 4)
+            for (int j = 0; j < places().size(); ++j)
+              if ((j == 0 || j >= 4) && i != j) {
+                auto path = map->route(i, j);
+                result |= path.first <= 0 || path.first >= 100000 ||
+                          path.second.size() < 2;
+              }
+        result |= map->route(0, 13).second.size() < 4;
+        if (fleet.size() == 40) {
+          vehicle->setCurrentIndex(vehicle->findData(14));
+          slot->setCurrentIndex(17);
+          int van = number->findData(17);
+          result |=
+              van < 0 || !number->itemText(van).contains("已被预约") ||
+              bool(number->model()->flags(number->model()->index(van, 0)) &
+                   Qt::ItemIsEnabled);
+          slot->setCurrentIndex(before);
+          vehicle->setCurrentIndex(0);
+          timeType->setCurrentIndex(timeType->findData(14));
+          result |= schedule->columnCount() != 7;
+          timeNumber->setCurrentIndex(timeNumber->findData(17));
+          result |=
+              schedule->columnCount() != 1 ||
+              !schedule->horizontalHeaderItem(0)->text().contains("面包车");
+          timeNumber->setCurrentIndex(0);
+          timeType->setCurrentIndex(0);
+        }
         if (qEnvironmentVariableIsSet("MR_LAYOUT_CHECK")) {
-          for (auto size : {QSize(1024, 650), QSize(1366, 768), QSize(2560, 1350)}) {
+          firstPage->click();
+          auto pick = [this](int id) {
+            QMouseEvent click(QEvent::MouseButtonPress, map->stationCenter(id),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(map, &click);
+          };
+          pick(0);
+          result |= bookButton->isEnabled() || form()["to"].toInt() != -1;
+          pick(0);
+          result |= !map->choosingEnd();
+          pick(4);
+          result |= !bookButton->isEnabled() ||
+                    !routeSummary->text().contains("1204") ||
+                    form()["to"].toInt() != 4;
+          src->setCurrentIndex(src->findData(19));
+          dst->setCurrentIndex(dst->findData(15));
+          result |= slot->count()!=28 || schedule->rowCount()!=28 ||
+                    vehicle->count()!=11 || src->geometry().left()!=slot->geometry().left() ||
+                    src->geometry().right()!=slot->geometry().right();
+          alt->showPopup();
+          QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+          result |= !alt->view()->verticalScrollBar()->isVisible() || alt->view()->verticalScrollBar()->maximum()<=0;
+          alt->hidePopup();
+          result |= map->pickup < 0 || !routeSummary->text().contains("另需取车") ||
+                    !grab().save("pickup-route.png");
+          src->setCurrentIndex(src->findData(5));
+          result |= map->choosingEnd() || map->a != 5 ||
+                    !routeSummary->text().contains("东门");
+          school->setCurrentIndex(1);
+          result |=
+              bookButton->isEnabled() || routeSummary->text().contains("米");
+          school->setCurrentIndex(0);
+          pick(0);
+          dst->setCurrentIndex(dst->findData(4));
+          result |= !map->ready() || !routeSummary->text().contains("1204");
+          result |= routeHint && routeHint->isVisible();
+
+          for (auto size :
+               {QSize(1024, 650), QSize(1366, 768), QSize(2560, 1350)}) {
             resize(size);
             int i = 0;
             for (auto b : group->buttons()) {
@@ -1408,31 +2196,101 @@ public:
               if (b->text() == "互助广场" ||
                   (b->text() == "我的预约" && shown.empty()))
                 result |= message->isVisible() || detail->isVisible();
+              if (b->text() == "我的预约" || b->text() == "通知中心") {
+                QElapsedTimer wait;
+                wait.start();
+                while (pending && wait.elapsed() < 2500)
+                  QCoreApplication::processEvents(
+                      QEventLoop::ExcludeUserInputEvents, 50);
+              }
+              if (b->text()=="我的预约" && size.width()==1366 && !shown.empty()) {
+                const auto original=date->currentData();
+                const auto all=shown.size();
+                orderDay->setCurrentIndex(orderDay->findData(shown.first().toObject()["date"].toString()));
+                result |= !orderDay->currentIndex() || shown.isEmpty() || date->currentData()!=original;
+                for(auto v:shown) if(v.toObject()["date"].toString()!=orderDay->currentData().toString()) result=1;
+                orderDay->setCurrentIndex(0);
+                result |= shown.size()!=all;
+                if(qEnvironmentVariable("MR_TEMP_DB")=="1") {
+                  bool found=false;
+                  for(int row=0;row<model.rowCount();++row) {
+                    const auto index=model.index(row,0);
+                    if(!index.data(Qt::UserRole).toBool()) continue;
+                    result |= !index.data().toString().contains("rest-b 预约（rest-a 参与帮忙）");
+                    orders->setCurrentIndex(index);
+                    orders->scrollTo(index);
+                    found=true;
+                    break;
+                  }
+                  result |= !found;
+                }
+              }
+              if (b->text() == "通知中心" && size.width() == 1366 && inbox->count() &&
+                  !inbox->item(0)->data(Qt::UserRole).toString().isEmpty()) {
+                result |= !inbox->item(0)->text().contains("\n通知时用车：") || !unreadBadge->isVisible();
+                inbox->itemClicked(inbox->item(0));
+                QElapsedTimer timer;
+                timer.start();
+                while (pending && timer.elapsed() < 3000)
+                  QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 50);
+                auto popup = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                result |= !popup;
+                if (popup) {
+                  auto browser = popup->findChild<QTextBrowser *>();
+                  result |= !browser || !browser->toPlainText().contains("用车时段") ||
+                            !popup->grab().save("notice-detail.png");
+                  popup->close();
+                }
+              }
               auto current = pages->currentWidget();
               current->layout()->activate();
               QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
               QPushButton *last = nullptr;
               for (auto action : current->findChildren<QPushButton *>()) {
-                if (!action->isVisible()) continue;
+                if (!action->isVisible())
+                  continue;
                 const QRect bounds(action->mapTo(this, QPoint()), action->size());
                 result |= !rect().contains(bounds) ||
                           action->width() < action->sizeHint().width() ||
                           action->width() > 260;
-                if (!last || action->x() > last->x()) last = action;
+                if (!last || action->x() > last->x())
+                  last = action;
               }
-              if (last && (current == suggestion->parentWidget() ||
+              if (last && (current == note->parentWidget() ||
                            current == inbox->parentWidget() ||
                            current == stats->parentWidget() ||
                            current == tickets->parentWidget())) {
-                auto anchor = current == suggestion->parentWidget()
-                                ? suggestion : current->findChild<QLabel *>("pageTitle");
+                QWidget *anchor = current == note->parentWidget()
+                                ? static_cast<QWidget *>(note) : current->findChild<QLabel *>("pageTitle");
                 result |= !anchor || last->geometry().right() != current->rect().right() ||
                           qAbs(last->geometry().center().y() -
                                anchor->geometry().center().y()) > 1;
               }
+              if (result)
+                qWarning() << "UI layout failure at" << size << b->text();
               result |= !grab().save(
                   QString("page-%1-%2.png").arg(size.width()).arg(i++));
             }
+          }
+          {
+            O sample{{"date",date->itemData(1).toString()},{"from",0},{"to",13},{"slot",1},
+                     {"durationSlots",2},{"cartId",33},{"needHelper",true},{"helperLimit",2},{"note","南门集合"}};
+            QTimer::singleShot(80,this,[&result]{
+              auto d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+              if(!d) {result=1;return;}
+              auto fields=d->findChildren<QComboBox*>();
+              result |= fields.size()!=9 || fields[4]->currentIndex()!=1 || fields[7]->currentData().toInt()!=33 ||
+                        !d->grab().save("reschedule.png");
+              d->reject();
+            });
+            editBooking("7",sample);
+            QTimer::singleShot(80,this,[&result]{
+              auto d=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+              if(!d) {result=1;return;}
+              result |= !d->findChild<QLineEdit*>()->isReadOnly() || !d->grab().save("pass.png");
+              d->reject();
+            });
+            showPass({{"code","demo12345678"},{"remaining",88}});
           }
           auto bot = viewport->findChild<QAbstractButton *>("peach");
           auto actions = viewport->findChild<QFrame *>("peachActions");
@@ -1455,7 +2313,10 @@ public:
           gesture({1,1});
           result |= !actions->isVisible() || !grab().save("peach-menu.png");
           auto options = actions->findChildren<QPushButton *>();
-          if (options.size()!=2) { QCoreApplication::exit(1); return; }
+          if (options.size()!=2) {
+            QCoreApplication::exit(1);
+            return;
+          }
           options.last()->click();
           result |= actions->isVisible() || assistant->isVisible();
           auto oldPos = bot->pos();

@@ -8,3 +8,7 @@ dist/
 /bin/
 .env
 .vs/
+
+*.dump
+*.part
+http-*.jsonl*

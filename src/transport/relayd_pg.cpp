@@ -159,7 +159,7 @@ private:
       auth.loginName = login;
       auth.displayName = request["displayName"].toString();
       auth.password = request["password"].toString();
-      auth.role = request["role"].toString("student");
+      auth.role = request["role"].toString();
       const auto requestId = request["requestId"].toString(
           QUuid::createUuid().toString(QUuid::WithoutBraces));
       QPointer<QTcpSocket> guarded(socket);

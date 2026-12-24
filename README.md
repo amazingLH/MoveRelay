@@ -1,10 +1,39 @@
-# MoveRelay 搬搭子 · 校园搬运互助与推车调度平台
+# MoveRelay 搬搭子 · 校园搬运互助与调度平台
+
+MoveRelay 是一款面向校园搬运的 Windows 桌面应用。预约人可以在地图上选择路线、查看车辆库存并招募帮手。助搬人加入同一张订单，双方通过留言和实时通知协调集合、取车与还车。
+
+**C++17 · Qt Widgets · REST / WebSocket · PostgreSQL 16 · Redis · pgvector**
+
+[部署与构建](DEPLOY.md) · [接口定义](openapi.json) · [预约事务](src/repository/PgBookingRepository.cpp) · [集成测试](tests/integration)
+
+![路线与预约，显示校区路网、搬运距离和预计取车点](preview.png)
+
+## 从选车到还车
+
+| 我的预约 | 互助广场 |
+| --- | --- |
+| ![本人预约和参与助搬按颜色区分](docs/screenshots/orders.png) | ![选择求助订单并加入助搬](docs/screenshots/help.png) |
+| **通知中心** | **车辆与统计** |
+| ![未读数和订单时段](docs/screenshots/notifications.png) | ![按车辆查看使用时长](docs/screenshots/stats.png) |
+| **报修与申诉** | **用车时刻表** |
+| ![工单提交人、时间及处理进度](docs/screenshots/tickets.png) | ![按车型、车号和半小时时段查库存](docs/screenshots/schedule.png) |
+
+截图来自 Qt 客户端的隔离测试环境，使用测试账号和示例车队。
+
+- **预约与调度**　支持指定车辆、自动分配、改期、候补和限时确认。改期时在事务中校验新时段，避免失败后丢失原预约。
+- **多人协作**　按日期筛选订单，区分预约人和助搬人。成员可留言，通知详情展示只读记录。取还码在有效期内可重复查看和复制。
+- **智能助手**　桃桃结合百炼模型、车辆库存、个人日程与指南检索生成预约草稿。例如输入“下午一点十分搬书”，优先预选 13:00 开始的时段，用户核对后再提交。
+- **数据可靠性**　PostgreSQL 负责库存事务和幂等，Redis 加速查询。通过 [本地检查](Check-Local.cmd) 和 [备份工具](Backup-Local.cmd) 维护运行环境。
+
+## 快速开始
 
 在 Qt Creator 打开 [MoveRelay.pro](MoveRelay.pro)，选择 Qt 5.14.2 MSVC 2017 x64 和 Release，按 Ctrl+R。直接进入登录注册页，等待校园服务连接成功。首次安装先按 [部署说明](DEPLOY.md) 初始化本地 Docker 环境。
 
-登录后可在用车时刻表选择车辆和时段，确认路线、时长和助搬人数后提交。账户和订单保存在 PostgreSQL，退出后保留。
+在「路线与预约」选择起终点、车型、车号和助搬人数后提交。「用车时刻表」可按车型、车号查看 08:00–22:00 的库存。加入助搬须填写 11 位手机号，预约人及助搬人本人可在该单预约及搬运期间查看。账户和订单保存在 PostgreSQL，退出后保留。
 
-![路线与预约](preview.png)
+浑南校区示意路网参考[新生指南平面图](https://www.sohu.com/a/417830042_656664)，按图中道路和路口计算路径。图标与道路的点线表示接入位置，长度按示意比例估算。未核实道路变更、通行权限或实时路况，不能用作机动车导航。
+
+[校区初始化脚本](db/postgres/hunnan.sql)补充站点与示例车队。车号全局唯一，轻便推车 1、4、5 号，平板推车 2、6、7 号，围栏推车 3、8、9 号，电动三轮车 10–13 号，面包车 14–20 号，折叠推车 21–24 号，爬楼推车 25–28 号，电动平板车 29–32 号，小型货车 33–36 号，厢式货车 37–40 号。自动选车只分配人力车辆。指定车型或车号时，库存冲突会提示重新选择。上线前应核实车辆、驾驶资格及校内许可。
 
 ## 源码导航
 
@@ -13,100 +42,6 @@
 跟踪一次校园预约，可顺着 `desk.h → HttpServer.cpp → BookingExecutor.cpp → PgBookingRepository.cpp → PgConnection.cpp` 阅读。
 
 Qt Creator 按文件类型分组。展开 Headers 查找 include，展开 Sources 查找桌面实现与调度算法。校园服务实现及测试由 CMake 编译，在 qmake 工程中归入 Other files。要看和磁盘一致的层级，可将左侧「项目」切换为「文件系统」并定位到工程目录。
-
-<details>
-<summary>展开 58 个工程文件与逐行说明</summary>
-
-```text
-MoveRelay/
-├── MoveRelay.pro                            // qmake 工程定义，指定 Qt 模块、源码和编译选项
-├── CMakeLists.txt                           // 定义完整服务端、客户端和测试构建目标
-├── local_service.py                         // 启动并监控本机 C++ 服务
-├── openapi.json                             // 描述 HTTP 接口、请求参数和返回格式
-├── README.md                                // 项目介绍与快速使用方法
-├── DEPLOY.md                                // 环境部署、编译、运行及验证说明
-├── src/
-│   ├── desktop/
-│   │   └── main.cpp                         // 程序入口、登录窗口与服务启动
-│   ├── demo/
-│   │   └── server.cpp                       // 仅供历史协议测试，默认不构建
-│   ├── domain/
-│   │   └── dispatch.cpp                     // 分配车辆，校验冲突，处理候补和助搬状态
-│   ├── transport/
-│   │   ├── relayd_pg.cpp                 // 正式服务主入口，启动监听器与执行线程
-│   │   ├── HttpServer.cpp                   // 解析 REST 请求，分发业务并返回 JSON
-│   │   └── WsServer.cpp                     // 管理在线连接并推送状态变更
-│   ├── application/
-│   │   ├── BookingExecutor.cpp              // 调度后台线程，执行订单请求并返回结果
-│   │   └── InventoryCache.cpp               // 读写 Redis 缓存，控制并发回源和缓存失效
-│   ├── repository/
-│   │   └── PgBookingRepository.cpp       // 用事务处理账号、订单、库存、候补及互助
-│   └── infrastructure/
-│       ├── PgConnection.cpp              // 连接数据库，绑定参数并执行 SQL
-│       ├── RedisClient.cpp                  // 封装 hiredis 连接、命令执行及异常处理
-│       └── PasswordHasher.cpp               // 使用 Argon2id 存储与校验密码
-├── include/
-│   ├── desktop/
-│   │   ├── desk.h                           // 校园服务界面，管理账号、订单、通知和网络请求
-│   │   ├── campus.h                         // 绘制校园地图，计算站点之间的可选路线
-│   │   ├── theme.h                          // 统一界面配色、控件样式及选中状态
-│   │   └── ux.h                             // 处理键盘焦点、操作提示与过渡动画
-│   ├── assistant/
-│   │   ├── booking.h                        // 多轮预约草稿、时间与路线复核
-│   │   ├── companion.h                      // 桃桃聊天窗口、模型配置、记忆及工具调用
-│   │   ├── stream.h                         // SSE 增量解析与模型只读命令白名单
-│   │   └── availability.h                   // 解析日期与时长，筛选连续空闲的推车
-│   ├── domain/
-│   │   ├── dispatch.h                       // 定义订单数据、时间格、站点及调度接口
-│   │   └── planner.h                        // 计算车辆匹配方案，比较调度结果
-│   ├── transport/
-│   │   ├── HttpServer.h                     // 声明 HTTP 服务和请求处理接口
-│   │   └── WsServer.h                       // 声明 WebSocket 连接与推送接口
-│   ├── application/
-│   │   ├── BookingExecutor.h                // 声明业务任务及异步执行接口
-│   │   └── InventoryCache.h                 // 声明库存读取与失效接口
-│   ├── repository/
-│   │   └── BookingRepository.h              // 定义业务存储接口、请求对象与结果
-│   └── infrastructure/
-│       ├── PgConnection.h                // 声明 PostgreSQL 连接、参数及查询结果类型
-│       ├── RedisClient.h                    // 声明 Redis 连接配置与命令接口
-│       └── PasswordHasher.h                 // 声明密码散列与校验接口
-├── db/
-│   └── postgres/
-│       ├── 001_init.sql                     // 创建业务表、索引和数据约束
-│       ├── 002_seed.sql                     // 初始化角色、站点与示例车辆
-│       └── healthcheck.sql                  // 检查数据库结构和运行状态
-├── TRAE_Agent_BG/
-│   ├── compose.yaml                         // 编排 PostgreSQL、Redis 和检索服务
-│   ├── Dockerfile                           // 构建含中文模型与推理依赖的检索镜像
-│   ├── start.cmd                            // 一键启动 Docker 环境，供首次部署使用
-│   ├── business.py                          // 创建业务库和应用角色，执行 SQL
-│   ├── pgclient.py                          // 准备 Windows 的 libpq 运行库
-│   ├── setup.py                             // 生成本地配置，校验模型并等待服务就绪
-│   ├── search.py                            // 提供检索和健康检查接口，加载基础规则
-│   ├── semantic.py                          // BGE 语义编码、向量召回、重排与缓存
-│   └── guide.md                             // 可扩展的校园业务知识条目
-├── tests/
-│   ├── unit/
-│   │   └── dispatch_tests.cpp               // 验证调度、候补、撤销助搬和交接逻辑
-│   ├── smoke/
-│   │   ├── pg_smoke.cpp                  // 验证 PostgreSQL 连接与基本读写
-│   │   ├── pg_booking_smoke.cpp          // 验证真实数据库中的预约业务
-│   │   ├── password_smoke.cpp               // 验证密码散列与校验流程
-│   │   └── redis_smoke.cpp                  // 验证 Redis 连接与基本命令
-│   └── integration/
-│       ├── integration.py                   // 验证演示服务并发预约、候补与重启
-│       ├── integration_http.py              // 验证 HTTP 接口和 WebSocket 推送
-│       └── integration_pg.py             // 验证 PostgreSQL 业务服务与并发请求
-└── scripts/
-    └── verification/
-        ├── probe.py                         // 建立隔离测试库并顺序运行验证脚本
-        ├── check.py                         // 扩展接口、权限与客户端回归检查
-        ├── dual.py                          // 双实例竞争同一批库存的并发验证
-        └── fault.py                         // 验证 Redis 异常情况下的服务行为
-```
-
-</details>
 
 ## PostgreSQL 与 Redis
 
@@ -122,7 +57,7 @@ MoveRelay/
 
 ## 从一个用车请求读懂系统
 
-在桃桃中输入「明天下午规划用车一小时，平板推车」。桌面端把自然语言解析为日期、半小时格数和车型，异步请求库存与个人日程，等两者都返回后再筛选同一辆车连续空闲且不与本人预约或助搬冲突的区间。最多展示三个可选起点，候选之间可以重叠。此步骤不锁车，点击提交时以 PostgreSQL 事务结果为准。
+桃桃需要先配置百炼地域、环境变量名和模型 ID。每次发送都会调用模型，模型不可用时停止请求。输入「明天下午规划用车一小时，平板推车」可查询车辆。桌面端把自然语言解析为日期、半小时格数和车型，异步请求库存与个人日程，等两者都返回后再筛选同一辆车连续空闲且不与本人预约或助搬冲突的区间。最多展示三个可选起点，候选之间可以重叠。此步骤不锁车，点击提交时以 PostgreSQL 事务结果为准。
 
 | 要验证的问题 | 代码入口 | 取舍与边界 |
 |---|---|---|

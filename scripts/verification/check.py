@@ -151,44 +151,71 @@ try:
     status, _ = request('POST', '/api/v1/users', {'loginName': 'rest-b', 'displayName': 'Rest B',
                                                   'password': 'rest-b-password', 'role': 'volunteer'})
     assert status == 201
-    status, login_a = request('POST', '/api/v1/sessions', {'loginName': 'rest-a', 'password': 'rest-a-password'})
+    for wrong in ('student','teacher','staff',''):
+        status, denied = request('POST','/api/v1/sessions',dict(loginName='rest-b',password='rest-b-password',role=wrong))
+        assert status == 403 and 'token' not in denied and '身份' in denied['error'], denied
+    status, login_a = request('POST', '/api/v1/sessions', {'loginName': 'rest-a', 'password': 'rest-a-password', 'role': 'student'})
     assert status == 201
-    status, login_b = request('POST', '/api/v1/sessions', {'loginName': 'rest-b', 'password': 'rest-b-password'})
+    status, login_b = request('POST', '/api/v1/sessions', {'loginName': 'rest-b', 'password': 'rest-b-password', 'role': 'volunteer'})
     assert status == 201
     token_a, token_b = login_a['token'], login_b['token']
     import datetime
+    from pathlib import Path
+    migration = Path("db/postgres/hunnan.sql").read_text(encoding="utf8")
+    sql(migration)
     def call(path,token,body=None,expected=(200,201)):
         status,data=request('GET' if body is None else 'POST','/api/v1/'+path,body,token,uid())
         assert status in expected,(path,status,data)
         return data
     os.environ.update(MOVERELAY_API=f"http://127.0.0.1:{HTTP_PORT}/api/v1",MOVERELAY_EVENTS=f"ws://127.0.0.1:{WS_PORT}/events",MOVERELAY_UI_TEST_USER="rest-a",MOVERELAY_UI_TEST_PASSWORD="rest-a-password")
-    subprocess.run([str(__import__("pathlib").Path(sys.argv[1]).resolve().parent/"MoveRelay.exe"),"--online","--test-ui"],cwd="build",check=True,timeout=45 if os.getenv("MR_LAYOUT_CHECK") else 10)
     day=str(datetime.date.today()+datetime.timedelta(days=1))
-    body=dict(date=day,slot=9,to=1,need=True,helperLimit=2,note="A",durationSlots=1,**{'from':0})
+    body=dict(date=day,slot=9,to=13,need=True,helperLimit=2,note="A",durationSlots=1,**{'from':0})
     a=call('orders',token_a,dict(body,preferredCart=3))['orderId']
     path='orders/'+a
     call(path+'/withdraw',token_b,{},(403,))
     call(path+'/withdraw',token_a,{})
     kept=call(path,token_a)
     assert kept['state']=='booked' and not kept['needHelper'] and int(kept['cartId'])==3
-    call(path+'/helpers',token_b,{},(409,))
+    call(path+'/helpers',token_b,{'phone':'13800000001'},(409,))
     call(path+'/recruit',token_a,{})
-    call(path+'/helpers',token_b,{})
+    call(path+'/helpers',token_b,{'phone':'12345678901'},(400,))
+    call(path+'/helpers',token_b,{'phone':'13800000001'})
+    detail=call(path,token_a)
+    assert 'rest-b' in detail['memberNames'] and '13800000001' in str(detail['contacts'])
     call(path+'/withdraw',token_a,{},(409,))
     assert request('DELETE','/api/v1/'+path+'/helpers',{},token_b,uid())[0]==200
-    call(path+'/helpers',token_b,{})
+    call(path+'/helpers',token_b,{'phone':'13800000001'})
     call(path+'/message',token_b,{'message':'hello'})
     assert 'hello' in call(path,token_a)['messages'][0]
     sql("UPDATE orders SET pickup_deadline=LOCALTIMESTAMP+interval '5 minutes' WHERE id="+str(a))
     code=call(path+'/pass',token_a,{})['code']
+    deadline=sql('SELECT expires FROM passes WHERE order_id='+a)
+    assert call(path+'/pass',token_a,{})['code']==code
+    assert deadline==sql('SELECT expires FROM passes WHERE order_id='+a)
+    call(path+'/pass',token_b,{},(403,))
+    assert call(path,token_b)['conversation'][-1]['role']=='志愿者'
+    assert call(path,token_b)['conversation'][-1]['mine']
+    assert not call(path,token_a)['conversation'][-1]['mine']
+    sql("UPDATE passes SET expires=LOCALTIMESTAMP-interval '1 second' WHERE order_id="+a)
+    fresh=call(path+'/pass',token_a,{})['code']
+    assert fresh!=code
+    call(path+'/pickup',token_a,{'code':code},(409,))
+    code=fresh
     call(path+'/pickup',token_a,{'code':'bad'},(409,))
     call(path+'/pickup',token_a,{'code':code})
     call(path+'/return',token_a,{'code':code},(409,))
-    call(path+'/return',token_a,{})
+    back=call(path+'/pass',token_a,{})
+    assert back['code']!=code and back['op']=='return'
+    assert back['code']==call(path+'/pass',token_a,{})['code']
+    call(path+'/return',token_a,{'code':back['code']})
+    completed=next(j for j in call('dashboard',token_b)['jobs'] if str(j['id'])==a)
+    assert completed['helping'] and completed['ownerName']=='rest-a'
+    assert sql("SELECT count(*) FROM cart_slots WHERE order_id="+a)=="0"
+    assert sql("SELECT count(*) FROM user_slots WHERE order_id="+a)=="0"
     call(path+'/rate',token_a,{'target':call('dashboard',token_b)['userId'],'stars':5})
     assert call('dashboard',token_a)['credits']==2
     assert call('dashboard',token_b)['credits']==5
-    assert call('notifications',token_a)['notifications']
+    assert any(n['payload'].get('operation')=='rate' for n in call('notifications',token_a)['notifications'])
     sql("UPDATE carts SET status='repair' WHERE id>1")
     body['slot']=11
     b=call('orders',token_a,body)['orderId']
@@ -203,6 +230,7 @@ try:
     sql("UPDATE orders SET pickup_deadline=LOCALTIMESTAMP-interval '1 minutes' WHERE id="+waiting)
     time.sleep(7)
     assert call(q,token_b)['state']=='expired',call(q,token_b)
+    assert waiting in call("dashboard",token_b)["appealable"]
     ticket=call(q+'/appeal',token_b,{'message':'review'})['ticket']
     call('orders/'+ticket+'/resolve',token_a,{'status':'accepted'},(403,))
     sql("INSERT INTO user_roles(user_id,role_code) SELECT id,'admin' FROM users WHERE login_name='rest-a'")
@@ -217,7 +245,52 @@ try:
     assert call('orders/'+x,token_b)['slot']==14
     call('orders/'+x+'/pickup',token_b,{},(409,))
     call('orders/1/device',token_a,{'status':'disabled'},(409,))
+    sql(migration)
+    sql("UPDATE carts SET status='available' WHERE id>=4")
+    assert len(call("dashboard",token_a)["fleet"]) == 40
+    late = call('orders',token_a,dict(body,slot=27,requiredCart=40,requiredType=37))['orderId']
+    assert call('orders/'+late,token_a)['cartId']==40
+    moved='orders/'+late
+    original_code=call(moved+'/pass',token_a,{})['code']
+    call(moved+'/reschedule',token_a,dict(body,slot=27,revision=999,requiredCart=40,requiredType=37),(409,))
+    assert call(moved,token_a)['slot']==27 and call(moved+'/pass',token_a,{})['code']==original_code
+    newday=str(datetime.date.today()+datetime.timedelta(days=2))
+    call(moved+'/reschedule',token_a,dict(body,date=newday,requiredType=33,requiredCart=33,note='changed',confirm=True))
+    after=call(moved,token_a)
+    assert after['cartId']==33 and after['date']==newday and after['note']=='changed' and after['confirm']
+    assert sql('SELECT count(*) FROM passes WHERE order_id='+late)=='0'
+    assert sql('SELECT count(*) FROM cart_slots WHERE cart_id=40 AND order_id='+late)=='0'
+    call('orders/'+late+'/cancel',token_a,{})
+    van = dict(body, slot=16, to=23, requiredCart=17, requiredType=14, durationSlots=2)
+    oid = call("orders",token_a,van)["orderId"]
+    assert call("orders/"+oid,token_a)["cartId"] == 17
+    call("orders",token_b,dict(van,slot=17),(409,))
+    call("orders/"+oid+"/cancel",token_a,{})
+    other=call("orders",token_b,van)
+    assert other["state"] == "booked"
+    notes=call("notifications",token_a)["notifications"]
+    assert any(n["payload"].get("helperName")=="rest-b" and n["ownerName"]=="rest-a" for n in notes)
+    assert len(notes)>=2
+    assert any(n["payload"].get("cart")==33 and n["payload"].get("date")==newday for n in notes), notes[:3]
+    before=call("dashboard",token_a)["unread"]
+    assert before==sum(not n["read"] for n in notes)
+    call("orders/"+notes[0]["id"]+"/read",token_a,{"single":True})
+    after=call("notifications",token_a)["notifications"]
+    assert call("dashboard",token_a)["unread"]==before-1
+    assert after[0]["read"] and after[1]["read"]==notes[1]["read"]
+    assert waiting not in call("dashboard",token_b)["appealable"]
+    if os.environ.get("MR_TEMP_DB") == "1":
+        call("orders/"+other["orderId"]+"/helpers",token_a,{"phone":"13800000002"})
+        joined=next(j for j in call("dashboard",token_a)["jobs"] if str(j["id"])==other["orderId"])
+        assert joined["helping"] and not joined["mine"] and joined["ownerName"]=="rest-b"
+        subprocess.run([str(Path(sys.argv[1]).resolve().parent/"MoveRelay.exe"),"--online","--test-ui"],cwd="build",check=True,timeout=60)
     if os.environ.get('MR_TEMP_DB') == '1':
+        for identity in ('teacher','staff'):
+            extra=dict(loginName='fixture-'+identity,password='fixture-secure-password',role=identity)
+            assert request('POST','/api/v1/users',extra)[0]==201
+            assert request('POST','/api/v1/sessions',dict(extra,role='student'))[0]==403
+            status, session=request('POST','/api/v1/sessions',extra)
+            assert status==201 and session['roles']==[identity]
         sample['password'] = 'test12'
         status, _ = request('POST', '/api/v1/users', sample)
         assert status == 201, status

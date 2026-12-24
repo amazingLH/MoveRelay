@@ -1,4 +1,5 @@
 #include "repository/BookingRepository.h"
+#include "domain/dispatch.h"
 #include "application/BookingExecutor.h"
 #include <QtCore>
 #include <limits>
@@ -262,7 +263,7 @@ int main(int argc, char **argv) {
     rescheduleOk = repository.reschedule(rescheduledId, conflicting).status == 409 &&
                    rescheduleOk;
     auto invalid = conflicting;
-    invalid.slot = 19;
+    invalid.slot = daySlots - 1;
     invalid.durationSlots = 2;
     rescheduleOk = repository.reschedule(rescheduledId, invalid).status == 400 &&
                    rescheduleOk;
@@ -310,7 +311,8 @@ int main(int argc, char **argv) {
     return value;
   };
   bool mutationOk = repository.mutate(mutation(firstUser, asynchronousOrder, "help")).status == 403;
-  const auto join = mutation(firstUser + 1, asynchronousOrder, "help");
+  auto join = mutation(firstUser + 1, asynchronousOrder, "help");
+  join.extras["phone"]="13800000001";
   const auto joined = repository.mutate(join);
   mutationOk = joined.ok && joined.response["state"] == "booked" && mutationOk;
   mutationOk = repository.mutate(join).response == joined.response && mutationOk;

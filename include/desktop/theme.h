@@ -111,12 +111,17 @@ public:
     list->setFrameShape(QFrame::NoFrame);
     list->setMouseTracking(true);
     list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     list->setStyleSheet(
         "QListView{border:none;border-radius:0;background:white;outline:0;"
         "padding:0;margin:0;}"
         "QListView::item{padding:8px "
         "12px;min-height:21px;border:0;margin:0;border-radius:0;color:#223953;}"
+        "QListView::item:disabled{color:#8998ae;background:#f4f6fa;}"
+        "QScrollBar:vertical{background:#eaf0fb;width:12px;margin:0;}"
+        "QScrollBar::handle:vertical{background:#829bbe;min-height:25px;border-radius:5px;}"
+        "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0;}"
         "QListView::item:hover{background:#f1f6ff;}"
         "QListView::item:selected{background:#e2ecff;color:#164bc0;}");
     setView(list);
@@ -133,7 +138,13 @@ public:
                            "solid #b9cce5;border-radius:0;padding:0;}");
     }
     view()->setMinimumWidth(qMax(width(), view()->sizeHintForColumn(0) + 34));
+    view()->setVerticalScrollBarPolicy(count()>maxVisibleItems() ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAsNeeded);
     QComboBox::showPopup();
+    if (count()>maxVisibleItems()) {
+      view()->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+      view()->verticalScrollBar()->setFixedWidth(14);
+      view()->verticalScrollBar()->show();
+    }
     if (!popup || popup == window() || !popup->isVisible() || !count())
       return;
 
@@ -182,12 +193,14 @@ public:
     auto rect = o.rect;
     auto content = idx.data().toString();
     bool selected = o.state & QStyle::State_Selected;
-    p->fillRect(rect, QColor(selected                            ? "#ebf2ff"
-                             : o.state & QStyle::State_MouseOver ? "#f6f9ff"
-                                                                 : "#ffffff"));
+    const bool helping = idx.data(Qt::UserRole).toBool();
+    const bool hover = o.state & QStyle::State_MouseOver;
+    const auto fill = helping ? (selected ? "#cff4e7" : hover ? "#ddf8ef" : "#effbf6")
+                              : (selected ? "#ebf2ff" : hover ? "#f6f9ff" : "#ffffff");
+    p->fillRect(rect, QColor(fill));
     if (selected)
       p->fillRect(QRect(rect.left(), rect.top() + 8, 4, rect.height() - 16),
-                  QColor("#316ce2"));
+                  QColor(helping ? "#098563" : "#316ce2"));
     p->setPen(QColor("#e6edf5"));
     p->drawLine(rect.bottomLeft() + QPoint(18, 0), rect.bottomRight());
     QString title = content.section('\n', 0, 0),
@@ -196,15 +209,15 @@ public:
     font.setPixelSize(16);
     font.setBold(true);
     p->setFont(font);
-    p->setPen(QColor(selected ? "#1c4aa9" : "#173552"));
+    p->setPen(QColor(helping ? "#07694f" : selected ? "#1c4aa9" : "#173552"));
     p->drawText(rect.adjusted(20, 10, -14, -40),
                 Qt::AlignLeft | Qt::AlignVCenter,
-                QFontMetrics(font).elidedText(title, Qt::ElideRight,
+                QFontMetrics(font).elidedText(title, helping ? Qt::ElideMiddle : Qt::ElideRight,
                                               rect.width() - 36));
     font.setBold(false);
     font.setPixelSize(14);
     p->setFont(font);
-    p->setPen(QColor("#536b86"));
+    p->setPen(QColor(helping ? "#356d5a" : "#536b86"));
     p->drawText(
         rect.adjusted(20, 38, -14, -11), Qt::AlignLeft | Qt::AlignVCenter,
         QFontMetrics(font).elidedText(hint, Qt::ElideRight, rect.width() - 36));

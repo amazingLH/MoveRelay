@@ -51,14 +51,16 @@ def bm25(words,terms):
                *terms[w]*2.2/(terms[w]+norm) for w in words if terms[w])
 
 def search(connect,q):
-    key='mr:guide:'+revision+':'+hashlib.sha256(q.encode()).hexdigest()
+    key='mr:guide:trace1:'+revision+':'+hashlib.sha256(q.encode()).hexdigest()
     try:
         hit=cache.get(key)
         if hit:
-            cached=json.loads(hit)
+            data=json.loads(hit)
+            if not isinstance(data,dict): raise ValueError()
+            cached=data.get("hits")
             if isinstance(cached,list) and all(isinstance(v,list) and len(v)==2
                     and v[0] in corpus and corpus[v[0]][0]==v[1] for v in cached):
-                return {'hits':cached,'source':'cache'}
+                return dict(data,source='cache')
     except (redis.RedisError,ValueError,TypeError):
         pass
     words=set(grams(q))
@@ -84,7 +86,11 @@ def search(connect,q):
         keyword=min(1,bm25(words,terms)/6)*.27+.45*coverage+.35*exact
         return max(keyword,sims.get(title,0)+.14*coverage+.16*exact)
     hits=[[t,corpus[t][0]] for t in sorted(candidates,key=lambda t:(-score(t),t)) if score(t)>.54][:3]
+    trace=[dict(title=t, bm25=round(bm25(words,corpus[t][1]),4),
+                cosine=round(sims[t],4) if t in sims else None, score=round(score(t),4))
+           for t,_ in hits]
+    result=dict(hits=hits, source=source, trace=trace, version=revision[:12])
     if source=='hybrid':
-        try:cache.setex(key,600,json.dumps(hits))
+        try:cache.setex(key,600,json.dumps(result))
         except redis.RedisError:pass
-    return {'hits':hits,'source':source}
+    return result

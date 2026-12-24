@@ -11,14 +11,14 @@ struct Report {
 };
 inline Report solve(A jobs, QString date) {
   Report out;
-  QVector<Row> actual(20, Row{0, 0, 0});
-  QVector<QVector<int>> starting(20);
+  QVector<Row> actual(daySlots, Row{0, 0, 0});
+  QVector<QVector<int>> starting(daySlots);
   QHash<int, O> info;
   for (auto v : jobs) {
     auto j = v.toObject();
     int cart = j["cart"].toInt(), slot = j["slot"].toInt();
     if (j["date"] != date || j["state"] == "取消" || cart < 1 || cart > 3 ||
-        slot < 0 || slot + slotCount(j) > 20)
+        slot < 0 || slot + slotCount(j) > daySlots)
       continue;
     auto id = j["id"].toInt();
     info[id] = j;
@@ -33,12 +33,12 @@ inline Report solve(A jobs, QString date) {
     auto a = info.value(previous), b = info.value(current);
     return endSlot(a) == b["slot"].toInt() && a["to"] == b["from"] ? 1 : 0;
   };
-  for (int t = 1; t < 20; t++)
+  for (int t = 1; t < daySlots; t++)
     for (int cart = 0; cart < 3; cart++)
       out.actual += gain(actual[t - 1][cart], actual[t][cart]);
 
   Row baseline{};
-  for (int t = 0; t < 20 && out.baselineFeasible; t++) {
+  for (int t = 0; t < daySlots && out.baselineFeasible; t++) {
     Row current = baseline;
     for (int cart = 0; cart < 3; cart++)
       if (current[cart] && endSlot(info[current[cart]]) <= t)
@@ -63,7 +63,7 @@ inline Report solve(A jobs, QString date) {
     QVector<Row> rows;
   };
   QVector<Path> previous{{0, {}}};
-  for (int t = 0; t < 20; t++) {
+  for (int t = 0; t < daySlots; t++) {
     auto ids = starting[t];
     std::sort(ids.begin(), ids.end());
     QVector<Path> next;

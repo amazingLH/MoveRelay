@@ -36,11 +36,18 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
     peach::Proposal draft;
     CHECK(!peach::Proposal::wantsBooking("我想查一下明天有没有车"))
     CHECK(peach::Proposal::wantsBooking("帮我预约"))
-    CHECK(draft.update("明天上午十点十分我要借用一个推车，然后有没有人能帮我推一下",true).contains("10:30"))
-    CHECK(!draft.ready&&!draft.body.contains("slot"))
+    CHECK(draft.update("明天上午十点十分我要借用一个推车，然后有没有人能帮我推一下",true).contains("起点"))
+    CHECK(!draft.ready&&draft.body.value("slot")==4)
+    peach::Proposal fruit;
+    auto target=QDate::currentDate().addDays(3);
+    fruit.update(QString("帮我预约面包车，我%1号下午一点十分要去搬水果").arg(target.day()),true);
+    CHECK(fruit.body.value("date")==target.toString(Qt::ISODate)&&fruit.body.value("slot")==10&&fruit.body.value("requiredType")==14)
+    CHECK(availability::parse("下午一点五十九分",{})["begin"]==11)
+    CHECK(availability::parse("13:60",{})["begin"].toInt()<0)
     CHECK(draft.update("改到十点半",false).contains("起点"))
-    CHECK(draft.update("南门到松园宿舍，需要2人助搬",false).contains("确认预约"))
+    CHECK(draft.update("南门到图书馆，需要2人助搬",false).contains("确认预约"))
     CHECK(draft.ready&&draft.body.value("slot")==5&&draft.body.value("helperLimit")==2)
+    CHECK(draft.update("改成99号车",false).contains("车号") && !draft.ready)
     draft.clear();
     CHECK(!draft.ready&&draft.body.isEmpty())
     QString prompt="我12月23日下午三点半借个推车，能借到吗，然后有人能帮我吗";
@@ -51,6 +58,13 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
     auto future=QDate::currentDate().addDays(1).toString(Qt::ISODate);
     parsed["date"]=future;
     A freeCars{O{{"cartId",1},{"status","available"},{"occupiedSlots",A{}}}};
+    auto numbered=availability::parse("明天下午三点 4 号车有空吗",{});
+    CHECK(numbered["number"]==4 && numbered["begin"]==14 && numbered["date"]==future)
+    CHECK(availability::exactAnswer(numbered,freeCars,{}).contains("不可用"))
+    CHECK(availability::parse("明天晚上有车吗",{})["begin"]==20)
+    CHECK(availability::parse("明天下午有车吗",{})["end"]==20)
+    CHECK(availability::parse("明天21:30 33号小型货车",{})["number"]==33)
+    CHECK(availability::parse("明天21:30 33号面包车",{})["begin"]==-1)
     auto reply=availability::exactAnswer(parsed,freeCars,{});
     CHECK(reply.contains("1 辆")&&reply.contains("15:30–16:00")&&reply.contains("等同学接单"))
     CHECK(availability::exactAnswer(parsed,{},{}).contains("暂无空车"))
@@ -65,7 +79,7 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
     A jobs{O{{"helping",true},{"slot",10},{"durationSlots",2},{"date",day}}};
     auto answer=availability::personalPlan(query,{{day,carts}},jobs);
     CHECK(answer.contains("14:00")&&!answer.contains("12:00")&&!answer.contains("13:00"))
-    CHECK(availability::parse("明天17:30用车一小时",{})["begin"].toInt()<0)
+    CHECK(availability::parse("明天21:30用车一小时",{})["begin"].toInt()<0)
     CHECK(availability::parse("明天45分钟",{})["begin"].toInt()<0)
   }
   A a;
@@ -161,7 +175,7 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
   CHECK(!change(multi,
                 {{"op", "reschedule"},
                  {"id", 1},
-                 {"slot", 19},
+                 {"slot", 27},
                  {"durationSlots", 2}},
                 "long", log)
              .isEmpty())
@@ -259,7 +273,7 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"
   auto spanningReport = plan::solve(spanning, "x");
   CHECK(spanningReport.count == 2 && spanningReport.actual == 1 &&
         spanningReport.optimal == 1)
-  CHECK(plan::solve({}, "x").best.size() == 20)
+  CHECK(plan::solve({}, "x").best.size() == 28)
   A hand;
   auto first = b;
   first["from"] = 0;
